@@ -77,11 +77,12 @@ export async function downloadPost(path, body, fileName, timeout = 10 * 60 * 100
 }
 
 // روابط الوسائط
-export const thumbUrl = (file, size) => {
-    if (file.thumb_url) return file.thumb_url;
-    const q = size ? `?size=${size}` : '';
-    if (file.id) return `/api/image-thumb/${file.id}${q}`;
-    return `/api/synology/thumb?path=${encodeURIComponent(file.drive_id)}${size ? `&size=${size}` : ''}`;
+// المصغّرات تُولّد على السيرفر: small ≈ 480px للشبكة، large ≈ 2048px للعارض
+export const thumbUrl = (file, size = 'small') => {
+    const base =
+        file.thumb_url ||
+        (file.id ? `/api/image-thumb/${file.id}` : `/api/synology/thumb?path=${encodeURIComponent(file.drive_id)}`);
+    return `${base}${base.includes('?') ? '&' : '?'}size=${size}`;
 };
 
 export const fullUrl = (file) =>

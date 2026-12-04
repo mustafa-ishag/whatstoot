@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, downloadPost, downloadUrl } from '../../api';
 import { folderIsEmail, getFileType, isEmergencyWO } from '../../utils';
@@ -34,6 +34,8 @@ export default function WorkOrderDetail({ workOrder, onListChanged }) {
     const [selected, setSelected] = useState(() => new Set());
     const [lightbox, setLightbox] = useState({ files: null, index: null });
     const [moveMode, setMoveMode] = useState(null); // null | 'all' | 'selected'
+    const [nasPending, setNasPending] = useState(false);
+    const autoOpenedRef = useRef(false);
 
     // تحميل ملفات أمر العمل
     useEffect(() => {
@@ -43,6 +45,7 @@ export default function WorkOrderDetail({ workOrder, onListChanged }) {
         setSelected(new Set());
         setViewMode('folders');
         setMediaFilter('all');
+        setNasPending(false);
 
         api(`/work-orders/${encodeURIComponent(workOrder)}`, { signal: controller.signal, timeout: 60000 })
             .then(data => {
@@ -52,6 +55,8 @@ export default function WorkOrderDetail({ workOrder, onListChanged }) {
                 setGroups(grps);
                 // مجلد واحد فقط => افتحه مباشرة
                 setActiveGroup(grps.length > 1 ? null : grps.length === 1 ? grps[0].name : list.length ? 'عام' : null);
+                autoOpenedRef.current = grps.length <= 1;
+                setNasPending(!!data.nas_pending);
             })
             .catch(e => {
                 if (!controller.signal.aborted) setError(e.message);
@@ -62,6 +67,29 @@ export default function WorkOrderDetail({ workOrder, onListChanged }) {
 
         return () => controller.abort();
     }, [workOrder, reloadKey]);
+
+    // ملفات قاعدة البيانات تظهر فوراً؛ ملفات السينولجي الإضافية (البريد/القديمة) تُكمَّل بصمت بعد لحظات
+    useEffect(() => {
+        if (!nasPending) return undefined;
+        const controller = new AbortController();
+        api(`/work-orders/${encodeURIComponent(workOrder)}?nas=wait`, { signal: controller.signal, timeout: 60000 })
+            .then(data => {
+                if (!data.success || !Array.isArray(data.files)) return;
+                const grps = data.groups || [];
+                setFiles(data.files);
+                setGroups(grps);
+                // فُتح المجلد الوحيد تلقائياً وظهرت مجلدات أخرى (مثل البريد) => نعرض قائمة المجلدات
+                if (autoOpenedRef.current && grps.length > 1) {
+                    setActiveGroup(null);
+                    autoOpenedRef.current = false;
+                }
+            })
+            .catch(() => { })
+            .finally(() => {
+                if (!controller.signal.aborted) setNasPending(false);
+            });
+        return () => controller.abort();
+    }, [nasPending, workOrder]);
 
     const folderFiles = useMemo(() => (activeGroup ? files.filter(f => groupOf(f) === activeGroup) : []), [files, activeGroup]);
 
@@ -98,6 +126,7 @@ export default function WorkOrderDetail({ workOrder, onListChanged }) {
 
     // ── التنقل ──
     const openGroup = (name) => {
+        autoOpenedRef.current = false;
         setActiveGroup(name);
         setViewMode('folders');
         setMediaFilter('all');
@@ -171,6 +200,11 @@ export default function WorkOrderDetail({ workOrder, onListChanged }) {
                         <span>📁 أمر عمل:</span>
                         <span style={{ color: emergency ? '#ef4444' : 'var(--blue)' }}>{workOrder}</span>
                         <span className="wo-badge">{loading ? '...' : `${files.length} ملف`}</span>
+                        {nasPending && !loading && (
+                            <span className="wo-badge" style={{ opacity: 0.75, fontWeight: 600 }} title="جاري إكمال الملفات الإضافية من السينولجي">
+                                ⏳ مزامنة…
+                            </span>
+                        )}
                     </h2>
                     {emergency ? (
                         <p style={{ fontSize: '0.85rem', margin: 0, color: '#ef4444', fontWeight: 700 }}>

@@ -136,3 +136,21 @@
   .pdf-viewer { width: 100vw; height: calc(100vh - 70px); border-radius: 0; }
   .pdf-scroll { padding: 6px; }
 }
+
+/* ===== سرعة استعراض الصور ===== */
+/* الشبكة: وميض خفيف مكان الصورة حتى يصل المصغّر، ثم يظهر بتلاشٍ ناعم */
+.gallery-thumb-wrap img.is-loading { opacity: 0; }
+.gallery-thumb-wrap img.is-loaded { opacity: 1; transition: opacity .25s ease, transform .3s ease; }
+.gallery-thumb-wrap:has(img.is-loading) {
+  background: linear-gradient(100deg, var(--bg-input) 30%, rgba(255,255,255,.07) 50%, var(--bg-input) 70%);
+  background-size: 200% 100%;
+  animation: thumb-shimmer 1.2s linear infinite;
+}
+@keyframes thumb-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.gallery-more { display: flex; justify-content: center; padding: 18px 0 8px; }
+
+/* العارض: المصغّر الصغير يظهر فوراً (مموّهاً) حتى تكتمل النسخة الكبيرة */
+.lb-img-wrap { position: relative; display: flex; align-items: center; justify-content: center; max-width: 95vw; max-height: 85vh; transition: transform .25s ease; }
+.lb-img { max-width: 95vw; max-height: 85vh; object-fit: contain; border-radius: var(--radius); box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+.lb-placeholder { width: min(95vw, 1400px); height: 85vh; object-fit: contain; filter: blur(10px); opacity: .9; }
+.lb-loading-badge { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,.45); border-radius: 50%; padding: 14px 14px 6px; pointer-events: none; }

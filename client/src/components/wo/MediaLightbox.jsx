@@ -17,15 +17,12 @@ export default function MediaLightbox({ files, index, onIndexChange, onClose }) 
     const file = open ? files[index] : null;
     const [rotation, setRotation] = useState(0);
     const [imgSrc, setImgSrc] = useState('');
+    const [imgStage, setImgStage] = useState('large'); // large | full
     const [imgState, setImgState] = useState('loading'); // loading | ok | error
-    const [fullFailed, setFullFailed] = useState(false);
-    const [thumbFailed, setThumbFailed] = useState(false);
     const [retryKey, setRetryKey] = useState(0);
     const [videoFailed, setVideoFailed] = useState(false);
 
     useEffect(() => {
-        setThumbFailed(false);
-        setFullFailed(false);
         setVideoFailed(false);
         setRetryKey(0);
     }, [file]);
@@ -45,35 +42,40 @@ export default function MediaLightbox({ files, index, onIndexChange, onClose }) 
 
     const type = file ? getFileType(file.file_name) : null;
 
-    // الصور: نعرض المعاينة الكبيرة فوراً ثم نستبدلها بالأصل عند اكتمال تحميله.
-    // إذا فشلت المعاينة نكتفي بالأصل، وإذا فشل الاثنان نعرض رسالة مع زر إعادة المحاولة.
+    const withRetry = (url) => (retryKey ? `${url}${url.includes('?') ? '&' : '?'}r=${retryKey}` : url);
+
+    // الصور: المصغّر الصغير (موجود أصلاً في ذاكرة المتصفح من الشبكة) يظهر فوراً كخلفية،
+    // ثم نسخة 2048px من السيرفر (تكفي لأي شاشة عادية). الأصل يُجلب فقط للشاشات الأكبر من ذلك،
+    // أو إذا فشلت النسخة الكبيرة. فشل الاثنين = رسالة مع زر إعادة المحاولة.
     useEffect(() => {
         setRotation(0);
         setImgState('loading');
+        setImgStage('large');
         if (!file || type !== 'image') {
             setImgSrc('');
             return undefined;
         }
-        setImgSrc(thumbUrl(file, 'large'));
-        let cancelled = false;
-        const full = new Image();
-        const fullSrc = fullUrl(file) + (retryKey ? `${fullUrl(file).includes('?') ? '&' : '?'}r=${retryKey}` : '');
-        full.onload = () => {
-            if (!cancelled) {
-                setImgSrc(fullSrc);
-                setImgState('ok');
-            }
-        };
-        full.onerror = () => {
-            if (!cancelled) setFullFailed(true);
-        };
-        setFullFailed(false);
-        full.src = fullSrc;
+        setImgSrc(withRetry(thumbUrl(file, 'large')));
 
-        // تحميل مسبق للصور المجاورة
+        let cancelled = false;
+        let full = null;
+        if (window.innerWidth * (window.devicePixelRatio || 1) > 2100) {
+            full = new Image();
+            const fullSrc = withRetry(fullUrl(file));
+            full.onload = () => {
+                if (!cancelled) {
+                    setImgSrc(fullSrc);
+                    setImgStage('full');
+                    setImgState('ok');
+                }
+            };
+            full.src = fullSrc;
+        }
+
+        // تحميل مسبق للصور المجاورة (التنقل بالأسهم فوري)
         [index + 1, index - 1].forEach(i => {
             const f = files[(i + count) % count];
-            if (f && getFileType(f.file_name) === 'image') {
+            if (f && f !== file && getFileType(f.file_name) === 'image') {
                 const pre = new Image();
                 pre.src = thumbUrl(f, 'large');
             }
@@ -81,24 +83,21 @@ export default function MediaLightbox({ files, index, onIndexChange, onClose }) 
 
         return () => {
             cancelled = true;
-            full.onload = null;
-            full.onerror = null;
-            full.src = '';
+            if (full) {
+                full.onload = null;
+                full.src = '';
+            }
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [file, type, retryKey]);
 
-    // فشل الأصل + فشل المعاينة = خطأ نهائي
-    useEffect(() => {
-        if (fullFailed && thumbFailed) setImgState('error');
-    }, [fullFailed, thumbFailed]);
-
     const onImgError = () => {
-        if (imgSrc !== thumbUrl(file, 'large')) {
-            setImgState('error');
+        if (imgStage === 'large') {
+            // النسخة الكبيرة فشلت: نجرب الأصل مباشرة
+            setImgStage('full');
+            setImgSrc(withRetry(fullUrl(file)));
         } else {
-            setThumbFailed(true);
-            if (fullFailed) setImgState('error');
+            setImgState('error');
         }
     };
 
@@ -122,6 +121,11 @@ export default function MediaLightbox({ files, index, onIndexChange, onClose }) 
                                     🔄 تدوير
                                 </button>
                             )}
+                            {type === 'image' && (
+                                <a href={fullUrl(file)} target="_blank" rel="noreferrer" className="hdr-btn blue" title="فتح الصورة بدقتها الأصلية الكاملة">
+                                    🔍 الأصل
+                                </a>
+                            )}
                             {type !== 'image' && (
                                 <a href={fullUrl(file)} target="_blank" rel="noreferrer" className="hdr-btn blue">↗ فتح بنافذة جديدة</a>
                             )}
@@ -142,40 +146,33 @@ export default function MediaLightbox({ files, index, onIndexChange, onClose }) 
                                     <span>❌ تعذر تحميل الصورة</span>
                                     <small>قد يكون الاتصال بالسيرفر بطيئاً أو الملف غير موجود</small>
                                     <div style={{ display: 'flex', gap: 8 }}>
-                                        <button
-                                            type="button"
-                                            className="hdr-btn"
-                                            onClick={() => {
-                                                setThumbFailed(false);
-                                                setRetryKey(k => k + 1);
-                                            }}
-                                        >
+                                        <button type="button" className="hdr-btn" onClick={() => setRetryKey(k => k + 1)}>
                                             🔄 إعادة المحاولة
                                         </button>
                                         <a className="hdr-btn blue" href={fullUrl(file)} target="_blank" rel="noreferrer">↗ فتح بنافذة جديدة</a>
                                     </div>
                                 </div>
                             )}
-                            {type === 'image' && imgState !== 'error' && thumbFailed && !fullFailed && imgSrc === thumbUrl(file, 'large') && (
-                                <div className="media-loading">
-                                    <div className="spinner" />
-                                    <span>جاري تحميل الصورة...</span>
+                            {type === 'image' && imgSrc && imgState !== 'error' && (
+                                <div className="lb-img-wrap" style={{ transform: `rotate(${rotation}deg)` }}>
+                                    {imgState === 'loading' && (
+                                        <>
+                                            <img className="lb-placeholder" src={thumbUrl(file, 'small')} alt="" aria-hidden="true" />
+                                            <div className="lb-loading-badge">
+                                                <div className="spinner-ring small" />
+                                            </div>
+                                        </>
+                                    )}
+                                    <img
+                                        key={imgSrc}
+                                        className="lb-img"
+                                        src={imgSrc}
+                                        alt={file.file_name}
+                                        onLoad={() => setImgState('ok')}
+                                        onError={onImgError}
+                                        style={{ display: imgState === 'loading' ? 'none' : 'block' }}
+                                    />
                                 </div>
-                            )}
-                            {type === 'image' && imgSrc && imgState !== 'error' && !(thumbFailed && imgSrc === thumbUrl(file, 'large')) && (
-                                <img
-                                    src={imgSrc}
-                                    alt={file.file_name}
-                                    onError={onImgError}
-                                    style={{
-                                        transform: `rotate(${rotation}deg)`,
-                                        maxWidth: '95%',
-                                        maxHeight: '85vh',
-                                        objectFit: 'contain',
-                                        borderRadius: 'var(--radius)',
-                                        boxShadow: '0 10px 40px rgba(0,0,0,0.6)',
-                                    }}
-                                />
                             )}
                             {type === 'video' && !videoFailed && (
                                 <video key={fullUrl(file)} className="lightbox-video-player" src={fullUrl(file)} controls playsInline autoPlay onError={() => setVideoFailed(true)} style={{ display: 'block' }} />

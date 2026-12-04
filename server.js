@@ -101,6 +101,19 @@ console.log(`📋 Work Order Digits: ${config.WORK_ORDER_DIGITS}`);
 // 5. تهيئة Express
 // =============================================
 const app = express();
+
+// ضغط gzip لردود JSON وملفات الواجهة (الصور والفيديو مستثناة تلقائياً لأنها مضغوطة أصلاً)
+try {
+    const compression = require('compression');
+    app.use(compression({
+        threshold: 1024,
+        // بث الأحداث الحي (SSE) يجب ألا يُضغط حتى لا تتأخر الرسائل
+        filter: (req, res) => req.path !== '/api/events' && compression.filter(req, res),
+    }));
+} catch (e) {
+    console.log('ℹ️ حزمة compression غير مثبتة — الردود بدون ضغط');
+}
+
 app.use(express.json({ limit: '50mb' }));
 
 // CORS headers
@@ -143,6 +156,20 @@ app.use(express.static(path.join(config.BASE_PATH, 'public')));
 // =============================================
 const WhatsAppBot = require('./src/whatsapp-bot');
 const bot = new WhatsAppBot(imageProcessor, logger);
+
+// =============================================
+// كاش الوسائط المحلي: استعراض صور السينولجي بسرعة (يُفعَّل قبل أي رفع حتى تُخزَّن الملفات الجديدة)
+// =============================================
+const mediaCache = require('./src/media-cache');
+mediaCache.init({
+    baseDir: path.join(config.BASE_PATH, 'cache', 'media'),
+    uploader,
+    logger,
+    maxBytes: (parseFloat(process.env.MEDIA_CACHE_MAX_GB) || 12) * 1024 ** 3,
+    minFreeBytes: (parseFloat(process.env.MEDIA_CACHE_MIN_FREE_GB) || 8) * 1024 ** 3,
+    isBusy: () => !!(bot.isProcessing || (bot.uploadQueue && bot.uploadQueue.length)),
+    legacyDirs: [path.join(config.BASE_PATH, 'cache', 'thumbnails')],
+});
 
 // =============================================
 // 7. تهيئة قارئ البريد الإلكتروني
@@ -241,6 +268,10 @@ const server = app.listen(config.PORT, config.HOST, () => {
         worker.start(5000);
     }, 3000);
 
+    // تسخين كاش الصور بالخلفية (صور آخر أيام، الأحدث أولاً) + تنظيف دوري
+    const warmDays = parseInt(process.env.MEDIA_WARM_DAYS, 10) || 14;
+    mediaCache.startBackground(() => db.getRecentMediaForCache(warmDays));
+
     // بدء قارئ البريد (بعد 10 ثوان — ليعطي واتساب وقتاً للاتصال)
     if (config.EMAIL_ENABLED) {
         setTimeout(() => {
@@ -278,6 +309,7 @@ async function gracefulShutdown() {
     // إذا علق الإغلاق نخرج بالقوة بعد 20 ثانية
     setTimeout(() => process.exit(0), 20000).unref();
     try { watchdog.stop(); } catch(e) {}
+    try { mediaCache.stop(); } catch(e) {}
     try { server.close(); } catch(e) {}
     try { worker.stop(); } catch(e) {}
     try { emailReader.stop(); } catch(e) {}

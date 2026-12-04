@@ -37,9 +37,11 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
     if (!item) return <div className="lightbox-overlay" />;
 
     const baseSrc = `/api/image-full/${item.id}`;
-    const src = retryKey ? `${baseSrc}?r=${retryKey}` : baseSrc;
     const video = isVideo(item.file_name);
     const pdf = isPdf(item.file_name);
+    // الصور: نسخة 2048px من كاش السيرفر (أخف بكثير من الأصل)، وعند فشلها نجرب الأصل
+    const viewBase = video || pdf || retryKey % 2 === 1 ? baseSrc : `/api/image-thumb/${item.id}?size=large`;
+    const src = retryKey ? `${viewBase}${viewBase.includes('?') ? '&' : '?'}r=${retryKey}` : viewBase;
 
     return (
         <div className="lightbox-overlay active" onClick={onClose}>
@@ -94,7 +96,11 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
                         src={src}
                         alt={item.file_name}
                         onLoad={() => setLoaded(true)}
-                        onError={() => setFailed(true)}
+                        onError={() => {
+                            // أول فشل للنسخة الكبيرة => الأصل تلقائياً قبل إظهار رسالة الخطأ
+                            if (retryKey === 0) setRetryKey(1);
+                            else setFailed(true);
+                        }}
                         style={{ opacity: loaded ? 1 : 0, transform: `rotate(${rotation}deg)` }}
                     />
                 )}
@@ -109,8 +115,8 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
                             🔄 تدوير
                         </button>
                     )}
-                    <a className="lightbox-action-btn" href={src} download={item.file_name || 'download'} target="_blank" rel="noreferrer">
-                        ⬇️ {pdf ? 'فتح / تحميل الملف' : 'تحميل الملف'}
+                    <a className="lightbox-action-btn" href={baseSrc} download={item.file_name || 'download'} target="_blank" rel="noreferrer">
+                        ⬇️ {pdf ? 'فتح / تحميل الملف' : 'تحميل الملف (الأصل)'}
                     </a>
                 </div>
             </div>

@@ -49,3 +49,6 @@ Thumbs.db
 # React dashboard (built on deploy)
 client/node_modules/
 client/dist/
+
+# Media cache (thumbnails/originals on the server)
+cache/

@@ -591,6 +591,19 @@ function getFilesByWorkOrder(workOrder) {
     `).all(workOrder);
 }
 
+/** ملفات الأيام الأخيرة (الأحدث أولاً) لتسخين كاش الصور */
+function getRecentMediaForCache(days = 14, limit = 20000) {
+    const db = getInstance();
+    return db.prepare(`
+        SELECT drive_id
+        FROM uploads
+        WHERE drive_id IS NOT NULL AND drive_id != ''
+          AND uploaded_at >= datetime('now', ?)
+        ORDER BY id DESC
+        LIMIT ?
+    `).all(`-${Math.max(1, parseInt(days) || 14)} days`, limit);
+}
+
 function moveSelectedUploads(uploadIds, targetWorkOrder, newDriveIdsMap = {}) {
     const db = getInstance();
     if (!Array.isArray(uploadIds) || uploadIds.length === 0) return 0;
@@ -653,4 +666,6 @@ module.exports = {
     saveGroup, getAllCachedGroups, syncGroupsFromUploads,
     // Work Orders Explorer
     getWorkOrdersSummary, getFilesByWorkOrder, moveSelectedUploads, moveAllUploadsOfWorkOrder,
+    // Media cache
+    getRecentMediaForCache,
 };

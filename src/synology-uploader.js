@@ -513,6 +513,10 @@ class SynologyUploader {
                 throw new Error(`Download error: ${JSON.stringify(data.error)}`);
             }
 
+            if (/text\/html/i.test(contentType)) {
+                throw new Error('Download error: unexpected HTML response');
+            }
+
             const buffer = Buffer.from(await response.arrayBuffer());
             // Synology يرجع application/octet-stream دائماً في وضع التحميل؛ نحدد النوع من الامتداد
             // حتى يعرض المتصفح PDF والصور والفيديو بدلاً من تنزيلها
@@ -523,6 +527,83 @@ class SynologyUploader {
             throw e;
         } finally {
             clearTimeout(timeout);
+        }
+    }
+
+    /**
+     * تنزيل ملف من Synology مباشرة إلى القرص (بدون تحميله كاملاً في الذاكرة).
+     * مهلة "خمول" بدل مهلة ثابتة: يفشل فقط إذا توقف وصول البيانات (مناسب للفيديو الكبير عبر QuickConnect).
+     * @returns {Promise<{bytes: number, contentType: string}>}
+     */
+    async downloadToFile(filePath, destFile, { idleMs = 30000, maxMs = 15 * 60 * 1000, _retried = false } = {}) {
+        await this.ensureInitialized();
+
+        const params = new URLSearchParams({
+            api: 'SYNO.FileStation.Download',
+            version: '2',
+            method: 'download',
+            path: filePath,
+            mode: 'download',
+            _sid: this.sid,
+        });
+
+        const url = `${this.baseUrl}/webapi/entry.cgi?${params.toString()}`;
+        const controller = new AbortController();
+        let idleTimer = null;
+        const armIdle = () => {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => controller.abort(), idleMs);
+        };
+        const totalTimer = setTimeout(() => controller.abort(), maxMs);
+        armIdle();
+
+        try {
+            const response = await fetch(url, { signal: controller.signal });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+
+            const contentType = response.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+                const data = await response.json();
+                if (data.error?.code == 119 && !_retried) {
+                    clearTimeout(idleTimer);
+                    clearTimeout(totalTimer);
+                    await this.reLogin();
+                    return this.downloadToFile(filePath, destFile, { idleMs, maxMs, _retried: true });
+                }
+                throw new Error(`Download error: ${JSON.stringify(data.error)}`);
+            }
+            if (/text\/html/i.test(contentType)) {
+                throw new Error('Download error: unexpected HTML response');
+            }
+
+            const { Readable, Transform } = require('stream');
+            const { pipeline } = require('stream/promises');
+            let bytes = 0;
+            const meter = new Transform({
+                transform(chunk, enc, cb) {
+                    bytes += chunk.length;
+                    armIdle();
+                    cb(null, chunk);
+                },
+            });
+            await pipeline(Readable.fromWeb(response.body), meter, fs.createWriteStream(destFile));
+
+            const expected = parseInt(response.headers.get('content-length') || '', 10);
+            if (!bytes) throw new Error('Download error: empty file');
+            if (expected > 0 && bytes !== expected) {
+                throw new Error(`Download incomplete (${bytes}/${expected} bytes)`);
+            }
+
+            const generic = !contentType || /octet-stream|force-download|binary/i.test(contentType);
+            return { bytes, contentType: generic ? this.getMimeType(filePath) : contentType };
+        } catch (e) {
+            if (e.name === 'AbortError' || controller.signal.aborted) throw new Error('Download timeout');
+            throw e;
+        } finally {
+            clearTimeout(idleTimer);
+            clearTimeout(totalTimer);
         }
     }
 
@@ -605,7 +686,7 @@ class SynologyUploader {
      * @param {string} folderPath المسار الكامل للمجلد (أو رقم أمر العمل)
      * @returns {Promise<Array<{name: string, path: string, isdir: boolean, size: number, time: number}>>}
      */
-    async listFiles(folderPath) {
+    async listFiles(folderPath, { strict = false } = {}) {
         await this.ensureInitialized();
 
         // إذا تم تمرير رقم أمر العمل فقط وليس مساراً كاملاً
@@ -628,23 +709,20 @@ class SynologyUploader {
             if (!response.success) {
                 if (response.error?.code == 119) {
                     await this.reLogin();
-                    return this.listFiles(folderPath);
+                    return this.listFiles(folderPath, { strict });
                 }
+                // 408 = المجلد غير موجود (أمر عمل بلا مجلد على NAS) — قائمة فارغة وليست خطأ
+                if (response.error?.code == 408) return [];
                 throw new Error(`Failed to list files on Synology (error code: ${response.error?.code})`);
             }
 
             const items = response.data?.files || [];
             const result = [];
+            const subDirs = [];
 
             for (const item of items) {
                 if (item.isdir) {
-                    // فحص المجلد الفرعي أيضاً (مثل اسم المجموعة أو المرسل)
-                    try {
-                        const subFiles = await this.listFiles(item.path);
-                        result.push(...subFiles);
-                    } catch (subErr) {
-                        // تجاهل إن تعذر فتح المجلد الفرعي
-                    }
+                    subDirs.push(item.path);
                 } else {
                     result.push({
                         name: item.name,
@@ -656,8 +734,17 @@ class SynologyUploader {
                 }
             }
 
+            // المجلدات الفرعية (اسم القروب / المرسل / email) بالتوازي — 4 في نفس الوقت بدل واحد تلو الآخر
+            for (let i = 0; i < subDirs.length; i += 4) {
+                const batch = await Promise.all(
+                    subDirs.slice(i, i + 4).map(dir => this.listFiles(dir).catch(() => []))
+                );
+                for (const subFiles of batch) result.push(...subFiles);
+            }
+
             return result;
         } catch (e) {
+            if (strict) throw e;
             this.logger.warning(`Failed to list files for folder ${folderPath}: ${e.message}`);
             return [];
         }

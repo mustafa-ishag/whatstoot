@@ -18,18 +18,33 @@ const archiver = require('archiver');
 const db = require('./database');
 const config = require('./config');
 const QRCode = require('qrcode');
+const mediaCache = require('./media-cache');
+const { MediaCache } = mediaCache;
 
-const THUMB_CACHE_DIR = path.join(config.BASE_PATH, 'cache', 'thumbnails');
-if (!fs.existsSync(THUMB_CACHE_DIR)) {
-    try {
-        fs.mkdirSync(THUMB_CACHE_DIR, { recursive: true });
-    } catch (e) {}
+const ONE_YEAR_MS = 365 * 24 * 3600 * 1000;
+
+/** Content-Disposition آمن للأسماء العربية (RFC 5987) */
+function contentDisposition(type, fileName) {
+    const name = String(fileName || 'file');
+    const fallback = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\%;]/g, '_');
+    const encoded = encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    return `${type}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
-function getThumbCachePath(driveId, size) {
-    const hash = crypto.createHash('md5').update(`${driveId}_${size}`).digest('hex');
-    return path.join(THUMB_CACHE_DIR, `${hash}.jpg`);
+/** إرسال ملف من الكاش المحلي (يدعم Range لتقديم الفيديو و304 للمتصفح) */
+function sendCachedFile(res, file, contentType, headers = {}) {
+    return new Promise((resolve) => {
+        res.set({ 'Content-Type': contentType, ...headers });
+        res.sendFile(file, { maxAge: ONE_YEAR_MS, immutable: true, dotfiles: 'allow' }, (err) => {
+            if (err && !res.headersSent) {
+                res.status(err.statusCode && err.statusCode < 500 ? err.statusCode : 500).set('Cache-Control', 'no-store').end();
+            }
+            resolve();
+        });
+    });
 }
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 /**
  * تسجيل API routes
@@ -702,8 +717,71 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
     // 📁 مستعرض أوامر العمل (Work Orders Explorer)
     // GET /api/work-orders?search=...&limit=100&offset=0&sync=1
     // =============================================
+    // ---- كاش مجلدات السينولجي (stale-while-revalidate): القائمة تُعرض فوراً وتُحدّث بالخلفية ----
     let cachedSynologyFolders = null;
     let lastSynologySync = 0;
+    let folderRefresh = null;
+
+    const refreshFolders = () => {
+        if (!uploader || !uploader.listWorkOrderFolders) return Promise.resolve(null);
+        if (folderRefresh) return folderRefresh;
+        folderRefresh = uploader.listWorkOrderFolders()
+            .then(list => {
+                // listWorkOrderFolders ترجع [] عند الفشل — لا نستبدل قائمة سليمة بقائمة فارغة
+                if (Array.isArray(list) && (list.length || !cachedSynologyFolders)) cachedSynologyFolders = list;
+                lastSynologySync = Date.now();
+                return list;
+            })
+            .catch(e => {
+                logger.warning(`Failed to sync folders from Synology: ${e.message}`);
+                return null;
+            })
+            .finally(() => {
+                folderRefresh = null;
+            });
+        return folderRefresh;
+    };
+    // تجهيز القائمة بعد التشغيل حتى يكون أول فتح للصفحة فورياً
+    const folderWarmTimer = setTimeout(() => refreshFolders(), 20000);
+    if (folderWarmTimer.unref) folderWarmTimer.unref();
+
+    // ---- كاش قوائم ملفات السينولجي لكل أمر عمل (stale-while-revalidate) ----
+    const nasLists = new Map(); // wo -> { files, at }
+    const nasListRefresh = new Map(); // wo -> Promise
+    const nasListPrefetchAt = new Map();
+    const NAS_LIST_FRESH_MS = 60 * 1000;
+    const NAS_LIST_MAX = 400;
+
+    const refreshNasList = (wo) => {
+        if (nasListRefresh.has(wo)) return nasListRefresh.get(wo);
+        const p = uploader.listFiles(wo, { strict: true })
+            .then(files => {
+                nasLists.delete(wo);
+                nasLists.set(wo, { files, at: Date.now() });
+                if (nasLists.size > NAS_LIST_MAX) nasLists.delete(nasLists.keys().next().value);
+                return files;
+            })
+            .finally(() => nasListRefresh.delete(wo));
+        nasListRefresh.set(wo, p);
+        return p;
+    };
+
+    /** تجهيز قوائم ملفات أحدث أوامر العمل بالخلفية (فتحها يصبح فورياً) */
+    const prefetchNasLists = (wos) => {
+        if (!uploader || !uploader.listFiles) return;
+        const now = Date.now();
+        if (nasListPrefetchAt.size > 2000) nasListPrefetchAt.clear();
+        for (const w of wos) {
+            const cachedList = nasLists.get(w);
+            if (cachedList && now - cachedList.at < 5 * 60 * 1000) continue;
+            if (now - (nasListPrefetchAt.get(w) || 0) < 5 * 60 * 1000) continue;
+            nasListPrefetchAt.set(w, now);
+            refreshNasList(w).catch(() => { });
+        }
+    };
+
+    // أي نقل ملفات على السينولجي (من اللوحة أو أوامر واتساب) يُبطل القوائم المخزّنة
+    mediaCache.onMove(() => nasLists.clear());
 
     app.get('/api/work-orders', async (req, res) => {
         try {
@@ -715,16 +793,14 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
             // 1. أوامر العمل المسجلة في قاعدة البيانات (فورية)
             const dbOrders = db.getWorkOrdersSummary(search, limit, offset);
 
-            // 2. فحص سينولجي إذا كان متاحاً ومزامنة المجلدات
+            // 2. مجلدات السينولجي: من الكاش فوراً، والتحديث بالخلفية كل دقيقة
             let synologyOrders = [];
-            const now = Date.now();
-            if (uploader && uploader.listWorkOrderFolders && (forceSync || !cachedSynologyFolders || (now - lastSynologySync > 60000))) {
-                try {
-                    cachedSynologyFolders = await uploader.listWorkOrderFolders();
-                    lastSynologySync = now;
-                } catch (e) {
-                    logger.warning(`Failed to sync folders from Synology: ${e.message}`);
-                }
+            if (forceSync) {
+                await refreshFolders();
+            } else if (!cachedSynologyFolders) {
+                await Promise.race([refreshFolders(), sleep(3000)]);
+            } else if (Date.now() - lastSynologySync > 60000) {
+                refreshFolders();
             }
 
             if (cachedSynologyFolders && Array.isArray(cachedSynologyFolders)) {
@@ -779,6 +855,8 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
                 return tB - tA;
             });
 
+            if (!search && offset === 0) prefetchNasLists(allOrders.slice(0, 6).map(o => o.work_order));
+
             res.json({
                 success: true,
                 work_orders: allOrders.slice(offset, offset + limit),
@@ -795,8 +873,10 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
     // =============================================
     app.get('/api/work-orders/:wo', async (req, res) => {
         try {
-            const wo = req.params.wo;
+            const wo = String(req.params.wo || '').trim();
             if (!wo) return res.status(400).json({ success: false, message: 'Work order required' });
+            const forceSync = req.query.sync === '1' || req.query.sync === 'true';
+            const waitNas = forceSync || req.query.nas === 'wait';
 
             const dbFiles = db.getFilesByWorkOrder(wo);
             const fileMap = new Map();
@@ -817,47 +897,82 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
                 });
             }
 
-            // فحص سينولجي إذا لم تكن هناك سجلات أو لملفات إضافية
+            // ملفات السينولجي (القديمة/البريد/المضافة يدوياً): من الكاش فوراً والتحديث بالخلفية.
+            // أول فتح لأمر عمل له ملفات في قاعدة البيانات: نعرضها فوراً وتكمل الواجهة الباقي (nas_pending)
+            let nasFiles = [];
+            let nasPending = false;
             if (uploader && uploader.listFiles) {
-                try {
-                    const nasFiles = await uploader.listFiles(wo);
-                    for (const nf of nasFiles) {
-                        // استخراج اسم المجلد الفرعي (اسم القروب / المجموعة) من مسار الملف في السنولوجي
-                        let subfolder = 'عام';
-                        if (nf.path) {
-                            const parentDir = path.basename(path.dirname(nf.path));
-                            if (parentDir && parentDir !== String(wo) && parentDir !== 'work_orders' && parentDir !== 'الطوارئ') {
-                                subfolder = parentDir;
-                            }
-                        }
-
-                        if (!fileMap.has(nf.name)) {
-                            fileMap.set(nf.name, {
-                                id: null,
-                                file_name: nf.name,
-                                drive_id: nf.path,
-                                thumb_url: `/api/synology/thumb?path=${encodeURIComponent(nf.path)}`,
-                                full_url: `/api/synology/full?path=${encodeURIComponent(nf.path)}`,
-                                download_url: `/api/synology/download?path=${encodeURIComponent(nf.path)}&name=${encodeURIComponent(nf.name)}`,
-                                group_name: subfolder,
-                                sender: null,
-                                caption: null,
-                                uploaded_at: nf.time ? new Date(nf.time * 1000).toISOString().replace('T', ' ').substring(0, 19) : null,
-                                source: 'synology',
-                            });
-                        } else {
-                            const existing = fileMap.get(nf.name);
-                            if (!existing.group_name || existing.group_name === 'عام') {
-                                existing.group_name = subfolder;
-                            }
+                const cachedList = nasLists.get(wo);
+                if (cachedList && !forceSync) {
+                    nasFiles = cachedList.files;
+                    if (Date.now() - cachedList.at > NAS_LIST_FRESH_MS) refreshNasList(wo).catch(() => { });
+                } else {
+                    const pending = refreshNasList(wo);
+                    if (dbFiles.length && !waitNas) {
+                        nasPending = true;
+                        pending.catch(e => logger.warning(`Failed to list files from NAS for WO ${wo}: ${e.message}`));
+                    } else {
+                        try {
+                            nasFiles = await pending;
+                        } catch (nasErr) {
+                            logger.warning(`Failed to list files from NAS for WO ${wo}: ${nasErr.message}`);
                         }
                     }
-                } catch (nasErr) {
-                    logger.warning(`Failed to list files from NAS for WO ${wo}: ${nasErr.message}`);
+                }
+            }
+
+            for (const nf of nasFiles) {
+                // استخراج اسم المجلد الفرعي (اسم القروب / المجموعة) من مسار الملف في السنولوجي
+                let subfolder = 'عام';
+                if (nf.path) {
+                    const parentDir = path.basename(path.dirname(nf.path));
+                    if (parentDir && parentDir !== String(wo) && parentDir !== 'work_orders' && parentDir !== 'الطوارئ') {
+                        subfolder = parentDir;
+                    }
+                }
+
+                if (!fileMap.has(nf.name)) {
+                    fileMap.set(nf.name, {
+                        id: null,
+                        file_name: nf.name,
+                        drive_id: nf.path,
+                        thumb_url: `/api/synology/thumb?path=${encodeURIComponent(nf.path)}`,
+                        full_url: `/api/synology/full?path=${encodeURIComponent(nf.path)}`,
+                        download_url: `/api/synology/download?path=${encodeURIComponent(nf.path)}&name=${encodeURIComponent(nf.name)}`,
+                        group_name: subfolder,
+                        sender: null,
+                        caption: null,
+                        uploaded_at: nf.time ? new Date(nf.time * 1000).toISOString().replace('T', ' ').substring(0, 19) : null,
+                        source: 'synology',
+                    });
+                } else {
+                    const existing = fileMap.get(nf.name);
+                    if (!existing.group_name || existing.group_name === 'عام') {
+                        existing.group_name = subfolder;
+                    }
                 }
             }
 
             const files = Array.from(fileMap.values());
+
+            // الفيديو المخزّن محلياً فقط يعرض لقطة منه في الشبكة (غير المخزّن يكلف تنزيل الفيديو كاملاً)
+            // + تجهيز مصغّرات أول صور كل مجلد بالخلفية قبل أن يطلبها المتصفح
+            const perGroup = new Map();
+            const toPrefetch = [];
+            for (const f of files) {
+                if (!f.drive_id) continue;
+                if (MediaCache.isVideo(f.file_name)) {
+                    f.cached = mediaCache.hasOriginalSync(f.drive_id);
+                } else if (MediaCache.isImage(f.file_name) && toPrefetch.length < 150) {
+                    const g = f.group_name || 'عام';
+                    const n = perGroup.get(g) || 0;
+                    if (n < 30) {
+                        perGroup.set(g, n + 1);
+                        toPrefetch.push(f.drive_id);
+                    }
+                }
+            }
+            mediaCache.prefetch(toPrefetch, { limit: 150 });
 
             // تجميع المجموعات والمجلدات الفرعية مع عدد ملفات كل مجموعة
             const groupsMap = new Map();
@@ -896,6 +1011,7 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
                 count: files.length,
                 groups,
                 files,
+                nas_pending: nasPending,
             });
         } catch (e) {
             res.status(500).json({ success: false, message: e.message });
@@ -903,216 +1019,86 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
     });
 
     // =============================================
-    // ⚡️ استعراض صورة مصغّرة مع تخزين مؤقت على القرص (سريع جداً جداً)
-    // GET /api/image-thumb/:id
-    // =============================================
-    app.get('/api/image-thumb/:id', async (req, res) => {
-        try {
-            const uploadId = parseInt(req.params.id);
-            if (!uploadId) return res.status(400).send('Invalid ID');
-
-            const upload = db.getUploadById(uploadId);
-            if (!upload || !upload.drive_id) {
-                return res.status(404).send('Image not found');
-            }
-
-            const size = req.query.size || 'medium';
-            const cacheFile = getThumbCachePath(upload.drive_id, size);
-
-            // فحص الكاش المحلي أولاً — استجابة فورية بأجزاء من الثانية!
-            if (fs.existsSync(cacheFile)) {
-                res.set({
-                    'Content-Type': 'image/jpeg',
-                    'Cache-Control': 'public, max-age=2592000, immutable',
-                    'X-Work-Order': upload.work_order,
-                    'X-Cache': 'HIT',
-                });
-                return res.sendFile(cacheFile);
-            }
-
-            if (!uploader.getThumbnail) {
-                return res.status(501).send('Thumbnails not supported with current storage');
-            }
-
-            const thumbBuffer = await uploader.getThumbnail(upload.drive_id, size);
-
-            // حفظ في الكاش المحلي للمرات القادمة
-            fs.writeFile(cacheFile, thumbBuffer, () => {});
-
-            res.set({
-                'Content-Type': 'image/jpeg',
-                'Cache-Control': 'public, max-age=2592000, immutable',
-                'X-Work-Order': upload.work_order,
-                'X-Cache': 'MISS',
-            });
-            res.send(thumbBuffer);
-        } catch (e) {
-            logger.warning(`Thumbnail proxy error: ${e.message}`);
-            res.status(500).send('Could not load thumbnail');
-        }
-    });
-
-    // =============================================
-    // ⚡️ استعراض مصغّر عبر مسار سينولجي مباشرة
-    // GET /api/synology/thumb?path=...&size=medium
-    // =============================================
-    app.get('/api/synology/thumb', async (req, res) => {
-        try {
-            const filePath = req.query.path;
-            const size = req.query.size || 'medium';
-            if (!filePath) return res.status(400).send('Path required');
-
-            const cacheFile = getThumbCachePath(filePath, size);
-            if (fs.existsSync(cacheFile)) {
-                res.set({
-                    'Content-Type': 'image/jpeg',
-                    'Cache-Control': 'public, max-age=2592000, immutable',
-                    'X-Cache': 'HIT',
-                });
-                return res.sendFile(cacheFile);
-            }
-
-            if (!uploader || !uploader.getThumbnail) {
-                return res.status(501).send('Thumbnails not supported');
-            }
-
-            const thumbBuffer = await uploader.getThumbnail(filePath, size);
-            fs.writeFile(cacheFile, thumbBuffer, () => {});
-
-            res.set({
-                'Content-Type': 'image/jpeg',
-                'Cache-Control': 'public, max-age=2592000, immutable',
-                'X-Cache': 'MISS',
-            });
-            res.send(thumbBuffer);
-        } catch (e) {
-            res.status(500).send('Could not load thumbnail');
-        }
-    });
-
-    // =============================================
-    // 🖼 استعراض الملف بالحجم الكامل (صور + فيديو + PDF)
+    // ⚡️ الوسائط من الكاش المحلي (media-cache): أول طلب يجلب من السينولجي مرة واحدة، وكل ما بعده فوري
+    // GET /api/image-thumb/:id?size=small|large
+    // GET /api/synology/thumb?path=...&size=small|large
     // GET /api/image-full/:id
-    // =============================================
-    app.get('/api/image-full/:id', async (req, res) => {
-        try {
-            const uploadId = parseInt(req.params.id);
-            if (!uploadId) return res.status(400).send('Invalid ID');
-
-            const upload = db.getUploadById(uploadId);
-            if (!upload || !upload.drive_id) {
-                return res.status(404).send('File not found');
-            }
-
-            if (!uploader.downloadFile) {
-                return res.status(501).send('Download not supported with current storage');
-            }
-
-            const { buffer, contentType } = await uploader.downloadFile(upload.drive_id);
-
-            // دعم Range requests لملفات الفيديو للتشغيل والتقديم السلس
-            const range = req.headers.range;
-            if (range && contentType && contentType.startsWith('video/')) {
-                const total = buffer.length;
-                const parts = range.replace(/bytes=/, '').split('-');
-                const start = parseInt(parts[0], 10);
-                const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-                const chunksize = (end - start) + 1;
-
-                res.writeHead(206, {
-                    'Content-Range': `bytes ${start}-${end}/${total}`,
-                    'Accept-Ranges': 'bytes',
-                    'Content-Length': chunksize,
-                    'Content-Type': contentType,
-                });
-                return res.end(buffer.slice(start, end + 1));
-            }
-
-            res.set({
-                'Content-Type': contentType || 'application/octet-stream',
-                'Content-Length': buffer.length,
-                'Accept-Ranges': 'bytes',
-                'Cache-Control': 'public, max-age=2592000, immutable',
-                'Content-Disposition': `inline; filename="${encodeURIComponent(upload.file_name)}"`,
-                'X-Work-Order': upload.work_order,
-                'X-File-Name': upload.file_name,
-            });
-            res.send(buffer);
-        } catch (e) {
-            logger.warning(`File proxy error: ${e.message}`);
-            res.status(500).send('Could not load file');
-        }
-    });
-
-    // =============================================
-    // 🖼 استعراض بالحجم الكامل عبر مسار سينولجي (صور + فيديو + PDF)
     // GET /api/synology/full?path=...
-    // =============================================
-    app.get('/api/synology/full', async (req, res) => {
-        try {
-            const filePath = req.query.path;
-            if (!filePath) return res.status(400).send('Path required');
-
-            if (!uploader || !uploader.downloadFile) {
-                return res.status(501).send('Download not supported');
-            }
-
-            const { buffer, contentType } = await uploader.downloadFile(filePath);
-
-            // دعم Range requests لملفات الفيديو
-            const range = req.headers.range;
-            if (range && contentType && contentType.startsWith('video/')) {
-                const total = buffer.length;
-                const parts = range.replace(/bytes=/, '').split('-');
-                const start = parseInt(parts[0], 10);
-                const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-                const chunksize = (end - start) + 1;
-
-                res.writeHead(206, {
-                    'Content-Range': `bytes ${start}-${end}/${total}`,
-                    'Accept-Ranges': 'bytes',
-                    'Content-Length': chunksize,
-                    'Content-Type': contentType,
-                });
-                return res.end(buffer.slice(start, end + 1));
-            }
-
-            res.set({
-                'Content-Type': contentType || 'application/octet-stream',
-                'Content-Length': buffer.length,
-                'Accept-Ranges': 'bytes',
-                'Cache-Control': 'public, max-age=2592000, immutable',
-                'Content-Disposition': `inline; filename="${encodeURIComponent(path.basename(filePath))}"`,
-            });
-            res.send(buffer);
-        } catch (e) {
-            res.status(500).send('Could not load file');
-        }
-    });
-
-    // =============================================
-    // ⬇️ تحميل ملف فردي
     // GET /api/synology/download?path=...&name=...
     // =============================================
-    app.get('/api/synology/download', async (req, res) => {
+    const serveThumb = async (req, res, remotePath, headers = {}) => {
         try {
-            const filePath = req.query.path;
-            const fileName = req.query.name || path.basename(filePath);
-            if (!filePath) return res.status(400).send('Path required');
-
-            if (!uploader || !uploader.downloadFile) {
-                return res.status(501).send('Download not supported');
+            const t = await mediaCache.getThumb(remotePath, req.query.size || 'small');
+            if (!t) {
+                // فيديو/PDF: لا يوجد مصغّر — الواجهة تعرض أيقونة بدلاً منه
+                return res.status(404).set('Cache-Control', 'public, max-age=86400').send('No thumbnail');
             }
-
-            const { buffer, contentType } = await uploader.downloadFile(filePath);
-            res.set({
-                'Content-Type': contentType,
-                'Content-Disposition': `attachment; filename="${encodeURIComponent(fileName)}"`,
-            });
-            res.send(buffer);
+            await sendCachedFile(res, t.file, t.contentType, { 'X-Cache': t.cached ? 'HIT' : 'MISS', ...headers });
         } catch (e) {
-            res.status(500).send('Download error');
+            logger.warning(`Thumbnail error (${path.basename(String(remotePath))}): ${e.message}`);
+            if (!res.headersSent) res.status(502).set('Cache-Control', 'no-store').send('Could not load thumbnail');
         }
+    };
+
+    const serveOriginal = async (req, res, remotePath, fileName, disposition = 'inline', headers = {}) => {
+        try {
+            const o = await mediaCache.getOriginal(remotePath);
+            const name = fileName || path.basename(String(remotePath));
+            await sendCachedFile(res, o.file, o.contentType, {
+                'Content-Disposition': contentDisposition(disposition, name),
+                'X-File-Name': encodeURIComponent(name),
+                'X-Cache': o.cached ? 'HIT' : 'MISS',
+                ...headers,
+            });
+        } catch (e) {
+            logger.warning(`File proxy error (${path.basename(String(remotePath))}): ${e.message}`);
+            if (!res.headersSent) res.status(502).set('Cache-Control', 'no-store').send('Could not load file');
+        }
+    };
+
+    app.get('/api/image-thumb/:id', async (req, res) => {
+        const uploadId = parseInt(req.params.id);
+        if (!uploadId) return res.status(400).send('Invalid ID');
+        const upload = db.getUploadById(uploadId);
+        if (!upload || !upload.drive_id) {
+            return res.status(404).set('Cache-Control', 'no-store').send('Image not found');
+        }
+        await serveThumb(req, res, upload.drive_id, { 'X-Work-Order': encodeURIComponent(String(upload.work_order || '')) });
+    });
+
+    app.get('/api/synology/thumb', async (req, res) => {
+        const filePath = req.query.path;
+        if (!filePath) return res.status(400).send('Path required');
+        await serveThumb(req, res, filePath);
+    });
+
+    app.get('/api/image-full/:id', async (req, res) => {
+        const uploadId = parseInt(req.params.id);
+        if (!uploadId) return res.status(400).send('Invalid ID');
+        const upload = db.getUploadById(uploadId);
+        if (!upload || !upload.drive_id) {
+            return res.status(404).set('Cache-Control', 'no-store').send('File not found');
+        }
+        await serveOriginal(req, res, upload.drive_id, upload.file_name, 'inline', {
+            'X-Work-Order': encodeURIComponent(String(upload.work_order || '')),
+        });
+    });
+
+    app.get('/api/synology/full', async (req, res) => {
+        const filePath = req.query.path;
+        if (!filePath) return res.status(400).send('Path required');
+        await serveOriginal(req, res, filePath, path.basename(String(filePath)), 'inline');
+    });
+
+    app.get('/api/synology/download', async (req, res) => {
+        const filePath = req.query.path;
+        if (!filePath) return res.status(400).send('Path required');
+        await serveOriginal(req, res, filePath, req.query.name || path.basename(String(filePath)), 'attachment');
+    });
+
+    // حالة كاش الوسائط (للمتابعة والقياس)
+    app.get('/api/media-cache', requireAuth, (req, res) => {
+        res.json({ success: true, ...mediaCache.snapshot() });
     });
 
     // =============================================
@@ -1162,34 +1148,53 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
 
             const cleanGroupPrefix = targetGroup ? `_${targetGroup.replace(/[\\/:*?"<>|]/g, '_')}` : '';
             res.setHeader('Content-Type', 'application/zip');
-            res.setHeader('Content-Disposition', `attachment; filename="WO_${wo}${cleanGroupPrefix}_${Date.now()}.zip"`);
+            res.setHeader('Content-Disposition', contentDisposition('attachment', `WO_${wo}${cleanGroupPrefix}_${Date.now()}.zip`));
 
-            const archive = archiver('zip', {
-                zlib: { level: 4 },
-            });
+            // الصور والفيديو و PDF مضغوطة أصلاً: نخزنها بدون إعادة ضغط (أسرع بكثير على معالج واحد)
+            const archive = archiver('zip', { store: true });
 
             archive.on('error', (err) => {
                 logger.warning(`Archive error for WO ${wo}: ${err.message}`);
                 if (!res.headersSent) res.status(500).send('Archive error');
             });
 
+            let aborted = false;
+            res.on('close', () => {
+                if (!res.writableFinished) aborted = true;
+            });
+
             archive.pipe(res);
 
-            for (const file of files) {
+            // الملفات من الكاش المحلي؛ غير المخزّن يُجلب من السينولجي مع تجهيز 4 ملفات مسبقاً بالتوازي
+            const LOOKAHEAD = 4;
+            const pending = new Map();
+            const fetchAt = (i) => {
+                if (i >= files.length || pending.has(i) || !files[i].drive_id) return;
+                pending.set(i, mediaCache.getOriginal(files[i].drive_id).catch(err => ({ error: err })));
+            };
+
+            for (let i = 0; i < files.length && !aborted; i++) {
+                const file = files[i];
                 if (!file.drive_id) continue;
-                try {
-                    const { buffer } = await uploader.downloadFile(file.drive_id);
-                    let zipFilePath = file.file_name;
-                    if (!targetGroup && file.group_name && file.group_name !== 'عام') {
-                        const safeFolder = file.group_name.replace(/[\\/:*?"<>|]/g, '-').trim();
-                        zipFilePath = `${safeFolder}/${file.file_name}`;
-                    }
-                    archive.append(buffer, { name: zipFilePath });
-                } catch (err) {
-                    logger.warning(`Failed to add file ${file.file_name} to zip: ${err.message}`);
+                for (let j = i; j < i + LOOKAHEAD; j++) fetchAt(j);
+                const got = await pending.get(i);
+                pending.delete(i);
+                if (!got || got.error) {
+                    logger.warning(`Failed to add file ${file.file_name} to zip: ${got?.error?.message || 'unknown error'}`);
+                    continue;
                 }
+                let zipFilePath = file.file_name;
+                if (!targetGroup && file.group_name && file.group_name !== 'عام') {
+                    const safeFolder = file.group_name.replace(/[\\/:*?"<>|]/g, '-').trim();
+                    zipFilePath = `${safeFolder}/${file.file_name}`;
+                }
+                archive.file(got.file, { name: zipFilePath });
             }
 
+            if (aborted) {
+                archive.abort();
+                return;
+            }
             await archive.finalize();
         } catch (e) {
             logger.warning(`ZIP download failed: ${e.message}`);
