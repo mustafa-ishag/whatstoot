@@ -644,6 +644,7 @@ class WhatsAppBot extends EventEmitter {
                                     remote: message?.to?._serialized || message?.to || ''
                                 },
                                 ack: 1,
+                                _fallback: true, // نموذج بديل: لا يُعتبر دليلاً على الإرسال
                                 type: message?.type || 'document',
                                 body: message?.body || message?.caption || '',
                                 t: Math.floor(Date.now() / 1000)
@@ -652,105 +653,12 @@ class WhatsAppBot extends EventEmitter {
                     };
                 }
 
-                // 3. إصلاح sendMessage الحاسم للوسائط والمستندات (PDF وغيرها):
-                // يمنع مسح newMsgKey الناتج عن تمديد mediaOptions.toJSON() ويضمن وصول الملفات لواتساب
-                if (window.WWebJS.sendMessage && !window.WWebJS._origSendMessage) {
-                    window.WWebJS._origSendMessage = window.WWebJS.sendMessage;
-                    window.WWebJS.sendMessage = async function (chat, content, options = {}) {
-                        // إذا كانت الرسالة نصية فقط، نستخدم الدالة الأصلية
-                        if (!options.media) {
-                            return await window.WWebJS._origSendMessage(chat, content, options);
-                        }
-
-                        // عند إرسال وسائط ومستندات (PDF):
-                        const mediaInfo = options.media;
-                        const isDoc = !!options.sendMediaAsDocument;
-                        const isSticker = !!options.sendMediaAsSticker;
-
-                        let mediaOptions = {};
-                        if (isSticker) {
-                            mediaOptions = await window.WWebJS.processStickerData(mediaInfo);
-                        } else {
-                            mediaOptions = await window.WWebJS.processMediaData(mediaInfo, {
-                                forceSticker: isSticker,
-                                forceGif: !!options.sendVideoAsGif,
-                                forceVoice: !!options.sendAudioAsVoice,
-                                forceDocument: isDoc,
-                                forceMediaHd: !!options.sendMediaAsHd,
-                                sendToChannel: false,
-                                sendToStatus: false,
-                            });
-                        }
-
-                        // إزالة id و __x_id من كائن الوسائط لأنها تمسح newMsgKey وتتسبب في فشل الإرسال
-                        const rawMediaData = mediaOptions.toJSON ? mediaOptions.toJSON() : { ...mediaOptions };
-                        delete rawMediaData.id;
-                        delete rawMediaData.__x_id;
-
-                        const { getMaybeMePnUser, getMaybeMeLidUser } = window.require('WAWebUserPrefsMeUser');
-                        const mePn = getMaybeMePnUser ? getMaybeMePnUser() : null;
-                        const meLid = getMaybeMeLidUser ? getMaybeMeLidUser() : null;
-                        const isChatLid = typeof chat.id?.isLid === 'function' && chat.id.isLid();
-                        const from = (isChatLid && meLid) ? meLid : (mePn || meLid);
-
-                        let participant;
-                        if (typeof chat.id?.isGroup === 'function' && chat.id.isGroup()) {
-                            const isLidMode = chat.groupMetadata && chat.groupMetadata.isLidAddressingMode;
-                            const groupFrom = isLidMode && meLid ? meLid : (mePn || meLid);
-                            participant = window.require('WAWebWidFactory').asUserWidOrThrow(groupFrom);
-                        }
-
-                        const newId = await window.require('WAWebMsgKey').newId();
-                        const newMsgKey = new (window.require('WAWebMsgKey'))({
-                            from: from,
-                            to: chat.id,
-                            id: newId,
-                            participant: participant,
-                            selfDir: 'out'
-                        });
-
-                        const ephemeralFields = window.require('WAWebGetEphemeralFieldsMsgActionsUtils')?.getEphemeralFields(chat) || {};
-
-                        const cleanOptions = { ...options };
-                        delete cleanOptions.media;
-                        delete cleanOptions.sendMediaAsSticker;
-                        delete cleanOptions.extraOptions;
-
-                        const docFilename = options.filename || mediaInfo.filename || 'document.pdf';
-                        const message = {
-                            ...cleanOptions,
-                            ...ephemeralFields,
-                            ...rawMediaData,
-                            ack: 0,
-                            body: options.caption || (isSticker ? undefined : mediaOptions.preview) || '',
-                            caption: options.caption || '',
-                            filename: docFilename,
-                            title: docFilename,
-                            mimetype: mediaInfo.mimetype || rawMediaData.mimetype || 'application/pdf',
-                            size: rawMediaData.size || mediaInfo.filesize,
-                            from: from,
-                            to: chat.id,
-                            local: true,
-                            self: 'out',
-                            t: parseInt(new Date().getTime() / 1000),
-                            isNewMsg: true,
-                            type: isDoc ? 'document' : (rawMediaData.type || mediaOptions.type || 'image'),
-                            id: newMsgKey // تثبيت newMsgKey في النهاية بشكل صارم
-                        };
-
-                        const [msgPromise, sendMsgResultPromise] = window.require('WAWebSendMsgChatAction').addAndSendMsgToChat(chat, message);
-                        await msgPromise;
-
-                        if (options.waitUntilMsgSent && sendMsgResultPromise) {
-                            try {
-                                await sendMsgResultPromise;
-                            } catch (e) { }
-                        }
-
-                        const MsgCollection = window.require('WAWebCollections').Msg;
-                        const msgKeyStr = newMsgKey._serialized || newMsgKey.toString?.() || newMsgKey.id;
-                        return (msgKeyStr ? MsgCollection.get(msgKeyStr) : null) || message;
-                    };
+                // 3. (أُزيل) تعديل يدوي سابق لدالة إرسال الوسائط (منذ 2026-09-20) كان يُرجع نجاحاً وهمياً
+                // بينما لا تصل ملفات PDF أبداً. نعتمد الآن على دالة المكتبة الأصلية، ونستعيدها
+                // إن كانت الصفحة الحالية ما زالت تحمل النسخة المعدّلة.
+                if (window.WWebJS._origSendMessage) {
+                    window.WWebJS.sendMessage = window.WWebJS._origSendMessage;
+                    delete window.WWebJS._origSendMessage;
                 }
 
                 // 4. إصلاح resolveMediaBlob لتفادي خطأ (r: r) واستخراج الميديا بدقة حتى مع مستخدمي LID
@@ -958,25 +866,85 @@ class WhatsAppBot extends EventEmitter {
         // التأكد من تطبيق حماية Puppeteer قبل الإرسال
         await this._applyPuppeteerFixes();
 
-        // إرسال الملف مع إعادة المحاولة وحماية سياق التنفيذ
+        const docName = filename || path.basename(filePath);
+        // وقت بداية الإرسال (ثوانٍ) للبحث عن المستند في المحادثة عند التحقق
+        const sinceTs = Math.floor(Date.now() / 1000) - 5;
+
+        // إرسال الملف مع إعادة المحاولة، والتحقق الفعلي من وصوله لخادم واتساب
         for (let attempt = 1; attempt <= retries; attempt++) {
             try {
+                // قبل إعادة المحاولة: ربما وصل المستند في المحاولة السابقة متأخراً — لا نكرره
+                if (attempt > 1) {
+                    const prior = await this._verifyDocumentDelivered(targetId, null, docName, sinceTs, 5000);
+                    if (prior.ok) {
+                        console.log(`✅ المستند وصل من المحاولة السابقة (ack=${prior.ack}): ${docName}`);
+                        return prior;
+                    }
+                }
+
                 const res = await withTimeout(this.client.sendMessage(targetId, media, {
                     sendMediaAsDocument: true,
-                    filename: filename,
-                    caption: filename
-                }), 120000, 'sendMediaDocument');
-                console.log(`✅ تم تسليم المستند بنجاح إلى ${targetId}: ${filename || path.basename(filePath)}`);
-                return res;
+                    filename: docName,
+                    caption: docName,
+                    waitUntilMsgSent: true,
+                }), 180000, 'sendMediaDocument');
+
+                const realId = res && !res._data?._fallback ? res.id?._serialized : null;
+                const check = await this._verifyDocumentDelivered(targetId, realId, docName, sinceTs, 90000);
+                if (!check.ok) {
+                    throw new Error(`لم يصل المستند لخادم واتساب (${check.reason}${check.ack !== undefined ? `, ack=${check.ack}` : ''})`);
+                }
+                console.log(`✅ تم تسليم المستند إلى ${targetId} (ack=${check.ack}): ${docName}`);
+                return res || check;
             } catch (err) {
                 console.warn(`⚠️ محاولة إرسال مستند (${attempt}/${retries}) إلى ${targetId} فشلت: ${err.message}`);
                 if (attempt < retries) {
                     await this._applyPuppeteerFixes();
-                    await new Promise(r => setTimeout(r, 2000 * attempt));
+                    await new Promise(r => setTimeout(r, 3000 * attempt));
                     continue;
                 }
                 throw err;
             }
+        }
+    }
+
+    /**
+     * التحقق من أن مستنداً أُرسل فعلاً: يبحث عن الرسالة (بالمعرف أو باسم الملف داخل المحادثة)
+     * وينتظر حتى يؤكد خادم واتساب استلامها (ack >= 1).
+     * @returns {Promise<{ok: boolean, ack?: number, id?: string, reason?: string}>}
+     */
+    async _verifyDocumentDelivered(targetId, msgId, filename, sinceTs, timeoutMs = 90000) {
+        const page = this.client?.pupPage;
+        if (!page || page.isClosed()) return { ok: false, reason: 'page_closed' };
+        try {
+            return await withTimeout(page.evaluate(async (targetId, msgId, filename, sinceTs, timeoutMs) => {
+                const C = window.require('WAWebCollections');
+                let chat = null;
+                try { chat = await window.WWebJS.getChat(targetId, { getAsModel: false }); } catch (e) { }
+                const find = () => {
+                    let m = msgId ? C.Msg.get(msgId) : null;
+                    if (!m) {
+                        const pool = chat?.msgs?.getModelsArray ? chat.msgs.getModelsArray() : C.Msg.getModelsArray();
+                        for (let i = pool.length - 1; i >= 0; i--) {
+                            const x = pool[i];
+                            if (x?.id?.fromMe && x.type === 'document' && x.t >= sinceTs &&
+                                (x.filename === filename || x.caption === filename)) { m = x; break; }
+                        }
+                    }
+                    return m;
+                };
+                const deadline = Date.now() + timeoutMs;
+                let m = null;
+                do {
+                    m = find();
+                    if (m && m.ack >= 1) return { ok: true, ack: m.ack, id: m.id._serialized };
+                    if (m && m.ack < 0) return { ok: false, reason: 'ack_error', ack: m.ack, id: m.id._serialized };
+                    await new Promise(r => setTimeout(r, 2000));
+                } while (Date.now() < deadline);
+                return m ? { ok: false, reason: 'not_acked', ack: m.ack, id: m.id._serialized } : { ok: false, reason: 'not_found' };
+            }, targetId, msgId, filename, sinceTs, timeoutMs), timeoutMs + 30000, 'verify document');
+        } catch (e) {
+            return { ok: false, reason: `verify_error: ${e.message}` };
         }
     }
 

@@ -42,6 +42,8 @@ class EmailReader {
 
         this.isChecking = false;
         this.failedUids = new Map();
+        // تقدم الإرسال لكل رسالة بريد (حتى لا تتكرر الرسالة التعريفية والملفات عند إعادة المحاولة)
+        this.sendProgress = new Map();
     }
 
     /**
@@ -330,7 +332,8 @@ class EmailReader {
         try {
             // 3. إرسال ملفات PDF عبر واتساب
             if (pdfFilesToSend.length > 0) {
-                await this._sendPdfsViaWhatsApp(pdfFilesToSend, workOrder, subject);
+                if (!this.sendProgress.has(uid)) this.sendProgress.set(uid, { introSent: false, sentFiles: new Set() });
+                await this._sendPdfsViaWhatsApp(pdfFilesToSend, workOrder, subject, this.sendProgress.get(uid));
             } else {
                 console.log('📧 ⚠️ لا توجد ملفات PDF للإرسال');
             }
@@ -342,6 +345,7 @@ class EmailReader {
 
             // تعليم الرسالة كمقروءة وحفظها محلياً بعد نجاح الإرسال والأرشفة
             db.markEmailProcessed(uid, messageId, workOrder, subject);
+            this.sendProgress.delete(uid);
             try {
                 await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
                 this.failedUids.delete(uid);
@@ -359,6 +363,7 @@ class EmailReader {
                     await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
                 } catch (e) {}
                 this.failedUids.delete(uid);
+                this.sendProgress.delete(uid);
             }
             throw err;
         } finally {
@@ -435,7 +440,7 @@ class EmailReader {
     /**
      * إرسال ملفات PDF عبر واتساب
      */
-    async _sendPdfsViaWhatsApp(pdfFiles, workOrder, subject) {
+    async _sendPdfsViaWhatsApp(pdfFiles, workOrder, subject, progress = { introSent: false, sentFiles: new Set() }) {
         // تحديد جهة الإرسال (مجموعة أو رقم)
         let target = db.getSetting('email_whatsapp_target');
         if (!target || target === '0' || target.trim().length < 5) {
@@ -464,12 +469,15 @@ class EmailReader {
         // رسالة تعريفية
         const intro = `${separator}\n🟢 *إسناد جديد*\n${separator}\n\n📋 *${subject}*\n📎 عدد الملفات: ${pdfFiles.length}`;
 
-        try {
-            await this.bot.sendMessage(chatId, intro);
-            console.log(`📧 📨 رسالة تعريفية مُرسلة إلى ${target}`);
-        } catch (err) {
-            console.error('📧 ❌ خطأ إرسال رسالة تعريفية:', err.message);
-            throw new Error(`فشل إرسال الرسالة التعريفية عبر واتساب: ${err.message}`);
+        if (!progress.introSent) {
+            try {
+                await this.bot.sendMessage(chatId, intro);
+                progress.introSent = true;
+                console.log(`📧 📨 رسالة تعريفية مُرسلة إلى ${target}`);
+            } catch (err) {
+                console.error('📧 ❌ خطأ إرسال رسالة تعريفية:', err.message);
+                throw new Error(`فشل إرسال الرسالة التعريفية عبر واتساب: ${err.message}`);
+            }
         }
 
         let failedFiles = [];
@@ -483,17 +491,15 @@ class EmailReader {
                     continue;
                 }
 
-                try {
-                    await this.bot.sendMediaDocument(chatId, file.path, file.name);
-                    console.log(`📧 ✅ تم إرسال: ${file.name}`);
-                    this.stats.pdfsSent++;
-                } catch (sendErr) {
-                    console.warn(`📧 ⚠️ محاولة ثانية لإرسال ${file.name} بعد 3 ثوانٍ... السبب: ${sendErr.message}`);
-                    await this._sleep(3000);
-                    await this.bot.sendMediaDocument(chatId, file.path, file.name);
-                    console.log(`📧 ✅ تم إرسال: ${file.name} (في المحاولة الثانية)`);
-                    this.stats.pdfsSent++;
+                if (progress.sentFiles.has(file.name)) {
+                    continue; // أُرسل بنجاح في محاولة سابقة لهذه الرسالة
                 }
+
+                // sendMediaDocument يعيد المحاولة ويتحقق من وصول الملف فعلياً لخادم واتساب
+                await this.bot.sendMediaDocument(chatId, file.path, file.name);
+                progress.sentFiles.add(file.name);
+                console.log(`📧 ✅ تم إرسال: ${file.name}`);
+                this.stats.pdfsSent++;
 
                 // تأخير بسيط بين الملفات لتجنب ضغط الخادم
                 await this._sleep(2000);

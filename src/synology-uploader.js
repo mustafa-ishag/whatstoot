@@ -370,8 +370,11 @@ class SynologyUploader {
         const blob = new Blob([fileBuffer], { type: this.getMimeType(localPath) });
         form.append('file', blob, fileName);
 
+        // مهلة الرفع تتناسب مع حجم الملف (الرفع عبر QuickConnect بطيء أحياناً):
+        // دقيقتان + 25 ثانية لكل ميجابايت، وبحد أقصى 15 دقيقة
+        const uploadTimeoutMs = Math.min(15 * 60 * 1000, 120000 + Math.ceil(fileBuffer.length / (1024 * 1024)) * 25000);
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 120000);
+        const timeout = setTimeout(() => controller.abort(), uploadTimeoutMs);
 
         try {
             const response = await fetch(url, {
@@ -386,7 +389,7 @@ class SynologyUploader {
             return data;
         } catch (e) {
             if (e.name === 'AbortError') {
-                throw new Error('Synology upload timeout (120s)');
+                throw new Error(`Synology upload timeout (${Math.round(uploadTimeoutMs / 1000)}s)`);
             }
             throw new Error(`Synology upload error: ${e.message}`);
         } finally {
