@@ -160,8 +160,10 @@ class WhatsAppBot extends EventEmitter {
      * تهيئة أحداث عميل واتساب
      */
     _setupEvents() {
+        // ملاحظة: لا نغيّر isClientReady هنا. واتساب ويب قد يعيد تحميل نفسه ويطلق أحداث
+        // loading_screen بعد حدث ready، فكان البوت يبقى "غير جاهز" للأبد رغم أنه متصل
+        // (فلا تُرسل رسائل التأكيد ويتأجل البريد). حالة الجاهزية تُحدد عبر ready/disconnected والحارس.
         this.client.on('loading_screen', (percent) => {
-            this.isClientReady = false;
             console.log(`\n⏳ جاري تحميل واتساب ويب... ${percent}%`);
         });
 
@@ -253,8 +255,91 @@ class WhatsAppBot extends EventEmitter {
 
         this.client.on('message_create', (msg) => {
             this.lastMessageAt = Date.now();
+            // منع معالجة نفس الرسالة مرتين: واتساب ويب قد يطلق نفس الحدث أكثر من مرة
+            // (إعادة الحقن بعد إعادة الاتصال أو رسائل ciphertext التي تُفك لاحقاً)
+            const msgId = msg?.id?._serialized;
+            if (msgId && this._isDuplicateMessage(msgId)) {
+                console.log(`⏭️ تجاهل رسالة مكررة: ${msgId}`);
+                return;
+            }
             this._handleMessage(msg);
         });
+    }
+
+    /**
+     * واتساب يرسل صور/فيديو HD كرسالتين: نسخة عادية (الأب) ثم نسخة HD مرتبطة بها
+     * (parentMsgKey + associationType = HD_*_DUAL_UPLOAD). تعيد معرف رسالة الأب الداخلي
+     * إذا كانت هذه الرسالة نسخة HD، وإلا null.
+     * @param {object} m - Message أو بيانات الرسالة الخام
+     */
+    static getHdParentId(m) {
+        const d = m?._data || m || {};
+        const pk = d.parentMsgKey;
+        if (!pk) return null;
+        const assoc = String(d.associationType ?? '');
+        const kind = String(d.kind || '');
+        const isDual = /DUAL_UPLOAD/i.test(assoc) || /^associated(Image|Video)$/i.test(kind) ||
+            assoc === '5' || assoc === '10'; // قيم HD_VIDEO/HD_IMAGE الرقمية
+        if (!isDual) return null;
+        if (typeof pk === 'object') return pk.id || (pk._serialized ? String(pk._serialized).split('_')[2] : null) || null;
+        // صيغة المفتاح النصي: fromMe_remote_id[_participant]
+        const parts = String(pk).split('_');
+        return parts.length >= 3 ? parts[2] : String(pk);
+    }
+
+    /** حالة نسخ HD: parentId -> { state: 'pending'|'done'|'failed', at } */
+    _hdState() {
+        if (!this._hdChildren) this._hdChildren = new Map();
+        const now = Date.now();
+        if (this._hdChildren.size > 500) {
+            for (const [k, v] of this._hdChildren) if (now - v.at > 10 * 60 * 1000) this._hdChildren.delete(k);
+        }
+        return this._hdChildren;
+    }
+
+    /**
+     * للنسخة العادية: ننتظر قليلاً لمعرفة هل ستصل نسخة HD. إذا وصلت ونجح تحميلها نتخطى العادية.
+     * @returns {Promise<boolean>} true = تخطَّ هذه الرسالة لأن نسخة HD ستُرفع بدلاً منها
+     */
+    async _shouldSkipForHd(msg, receivedAt) {
+        const id = msg?.id?.id;
+        if (!id) return false;
+        const map = this._hdState();
+        // مهلة سماح حتى تصل نسخة HD (تصل عادة بعد 1-3 ثوانٍ)
+        const graceUntil = receivedAt + 8000;
+        while (Date.now() < graceUntil && !map.has(id)) await this._sleep(500);
+        if (!map.has(id)) return false;
+        // نسخة HD وصلت: ننتظر نتيجة تحميلها (حتى دقيقتين)
+        const deadline = Date.now() + 120000;
+        while (Date.now() < deadline && map.get(id)?.state === 'pending') await this._sleep(500);
+        const state = map.get(id)?.state;
+        if (state === 'failed') {
+            console.log(`↩️ فشل تحميل نسخة HD — سيتم رفع النسخة العادية: ${id}`);
+            return false;
+        }
+        console.log(`⏭️ تخطي النسخة العادية لأن نسخة HD وصلت: ${id}`);
+        return true;
+    }
+
+    /**
+     * يعيد true إذا سبق استلام هذه الرسالة (في الذاكرة خلال آخر 30 دقيقة، أو مسجلة كمعالجة في قاعدة البيانات)
+     * ويسجلها فوراً حتى لا تمر نسخة ثانية تصل بعد أجزاء من الثانية.
+     */
+    _isDuplicateMessage(msgId) {
+        if (!this._seenMessages) this._seenMessages = new Map();
+        const now = Date.now();
+        if (this._seenMessages.has(msgId)) return true;
+        try {
+            const db = require('./database');
+            if (db.isMessageProcessed(msgId)) return true;
+        } catch (e) { }
+        this._seenMessages.set(msgId, now);
+        if (this._seenMessages.size > 5000) {
+            for (const [id, ts] of this._seenMessages) {
+                if (now - ts > 30 * 60 * 1000) this._seenMessages.delete(id);
+            }
+        }
+        return false;
     }
 
     setAlertService(alertService) {
@@ -781,7 +866,7 @@ class WhatsAppBot extends EventEmitter {
     async _handleMessage(msg, isHistoric = false) {
         try {
             this.stats.messagesReceived++;
-            console.log(`📥 رسالة ${isHistoric ? 'سابقة' : 'جديدة'}: من=${msg.from}, من_تلقائي=${msg.fromMe}, النوع=${msg.type}, النص=${msg.body ? msg.body.substring(0, 30) : ''}`);
+            console.log(`📥 رسالة ${isHistoric ? 'سابقة' : 'جديدة'}: من=${msg.from}, من_تلقائي=${msg.fromMe}, النوع=${msg.type}, النص=${msg.body ? msg.body.substring(0, 30) : ''}, id=${msg.id?.id || '-'}`);
 
             // تجاهل الرسائل التلقائية المرسلة بواسطة البوت نفسه لتفادي الحلقات التكرارية
             if (msg.fromMe) {
@@ -881,12 +966,22 @@ class WhatsAppBot extends EventEmitter {
             // 📎 معالجة الميديا (صور، فيديو، PDF)
             // =============================================
             if (msg.hasMedia) {
+                const receivedAt = Date.now();
+                const hdParentId = WhatsAppBot.getHdParentId(msg);
+                if (hdParentId) {
+                    // هذه نسخة HD لصورة سابقة: نبلغ النسخة العادية حتى لا تُرفع مرتين
+                    this._hdState().set(hdParentId, { state: 'pending', at: Date.now() });
+                    console.log(`🔗 نسخة HD للرسالة ${hdParentId}`);
+                }
+
                 const media = await this._downloadMediaWithRetry(msg);
                 if (!media) {
                     console.log('⚠️ فشل تحميل الميديا بعد عدة محاولات');
+                    if (hdParentId) this._hdState().set(hdParentId, { state: 'failed', at: Date.now() });
                     this.stats.errors++;
                     return;
                 }
+                if (hdParentId) this._hdState().set(hdParentId, { state: 'done', at: Date.now() });
 
                 const isImage = media.mimetype.startsWith('image/');
                 const isVideo = media.mimetype.startsWith('video/');
@@ -904,7 +999,17 @@ class WhatsAppBot extends EventEmitter {
                 if (isImage) this.stats.imagesProcessed++;
                 if (isVideo) this.stats.videosProcessed++;
 
-                const caption = WorkOrderExtractor.normalizeDigits(msg.body || '');
+                if (!this._captionById) this._captionById = new Map();
+                let caption = WorkOrderExtractor.normalizeDigits(msg.body || '');
+                if (msg.id?.id && caption) {
+                    this._captionById.set(msg.id.id, caption);
+                    if (this._captionById.size > 500) this._captionById.delete(this._captionById.keys().next().value);
+                }
+                // نسخة HD بدون كابشن: نأخذ كابشن النسخة العادية
+                if (hdParentId && !caption) {
+                    for (let i = 0; i < 6 && !this._captionById.has(hdParentId); i++) await this._sleep(500);
+                    caption = this._captionById.get(hdParentId) || '';
+                }
                 let wo = null;
                 const match = caption.match(this.woPattern);
                 const senderKey = `${groupId}_${senderId}`;
@@ -918,6 +1023,15 @@ class WhatsAppBot extends EventEmitter {
                     if (cached && (Date.now() - cached.timestamp < 300000)) {
                         wo = cached.workOrder;
                         console.log(`🧠 تم استرجاع رقم أمر العمل من الذاكرة المؤقتة: ${wo}`);
+                    }
+                }
+
+                // نسخة عادية لها نسخة HD؟ نرفع HD فقط
+                if (!hdParentId && (isImage || isVideo)) {
+                    if (isHistoric) {
+                        if (msg.id?.id && this._hdState().get(msg.id.id)?.state === 'done') return;
+                    } else if (await this._shouldSkipForHd(msg, receivedAt)) {
+                        return;
                     }
                 }
 
@@ -1135,8 +1249,10 @@ class WhatsAppBot extends EventEmitter {
             } catch (error) {
                 console.error('❌ خطأ غير متوقع:', error.message);
                 this.stats.errors++;
-                if (error.isTimeout && retries < this.MAX_RETRIES) {
-                    this.uploadQueue.push({ payload, chatId, retries: retries + 1, silent });
+                // لا نعيد إدخال الملف بعد انتهاء المهلة: العملية الأصلية قد تكتمل لاحقاً
+                // وإعادة المحاولة كانت تسبب رفع نفس الملف مرتين
+                if (error.isTimeout) {
+                    console.warn(`⏱️ انتهت مهلة معالجة ${payload.message_id || payload.temp_path} — لن تُعاد لتجنب التكرار`);
                 }
             }
 
@@ -1173,18 +1289,25 @@ class WhatsAppBot extends EventEmitter {
 
                 if (batch.timer) clearTimeout(batch.timer);
                 batch.timer = setTimeout(async () => {
-                    try {
-                        const mediaWord = batch.count === 1 ? 'ملف' : 'ملفات';
-                        const summary = batch.count === 1
-                            ? `✅ تم رفع ملف واحد بنجاح\n📁 أمر العمل: ${batch.workOrder}`
-                            : `✅ تم رفع ${batch.count} ${mediaWord} بنجاح\n📁 أمر العمل: ${batch.workOrder}`;
-
-                        await this.sendMessage(batch.chatId, summary);
-                        console.log(`📨 ملخص مُرسل: ${batch.count} صورة لأمر العمل ${batch.workOrder}`);
-                    } catch (e) {
-                        console.error('❌ خطأ إرسال ملخص:', e.message);
-                    }
+                    // نحذف الدفعة أولاً حتى تبدأ أي ملفات جديدة دفعة مستقلة أثناء إعادة محاولات الإرسال
                     this.uploadBatches.delete(batchKey);
+                    const mediaWord = batch.count === 1 ? 'ملف' : 'ملفات';
+                    const summary = batch.count === 1
+                        ? `✅ تم رفع ملف واحد بنجاح\n📁 أمر العمل: ${batch.workOrder}`
+                        : `✅ تم رفع ${batch.count} ${mediaWord} بنجاح\n📁 أمر العمل: ${batch.workOrder}`;
+
+                    // إعادة المحاولة حتى ~10 دقائق إذا كان واتساب يعيد الاتصال، حتى يصل التأكيد دائماً
+                    const MAX_ATTEMPTS = 6;
+                    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                        try {
+                            await this.sendMessage(batch.chatId, summary);
+                            console.log(`📨 ملخص مُرسل: ${batch.count} صورة لأمر العمل ${batch.workOrder}`);
+                            return;
+                        } catch (e) {
+                            console.error(`❌ خطأ إرسال ملخص (محاولة ${attempt}/${MAX_ATTEMPTS}):`, e.message);
+                            if (attempt < MAX_ATTEMPTS) await this._sleep(attempt * 30 * 1000);
+                        }
+                    }
                 }, this.BATCH_DELAY_MS);
             }
 
@@ -1413,8 +1536,21 @@ class WhatsAppBot extends EventEmitter {
                         }).filter(Boolean);
                     }, groupId, limit, hasUnread), 90000, `sync group ${groupName}`);
 
+                    // صور HD المزدوجة: إذا كانت نسخة HD موجودة ضمن نفس الدفعة نتخطى النسخة العادية (الأب)
+                    const hdParentsInBatch = new Set(
+                        rawMsgs.map(m => WhatsAppBot.getHdParentId(m)).filter(Boolean)
+                    );
+
                     let groupProcessedCount = 0;
                     for (const rawMsg of rawMsgs) {
+                        if (rawMsg?.id?.id && hdParentsInBatch.has(rawMsg.id.id)) {
+                            const pid = rawMsg.id._serialized;
+                            if (pid && !db.isMessageProcessed(pid)) {
+                                console.log(`⏭️ تخطي نسخة عادية لها نسخة HD: ${rawMsg.id.id}`);
+                                db.markMessageProcessed(pid, groupId);
+                            }
+                            continue;
+                        }
                         // تحقق أيضاً أثناء معالجة الرسائل
                         if (!this.isClientReady || !this.client?.pupPage || this.client.pupPage.isClosed()) {
                             console.log('⚠️ تم إيقاف معالجة الرسائل: انقطع اتصال واتساب.');
@@ -1425,7 +1561,8 @@ class WhatsAppBot extends EventEmitter {
                         if (!msgId) continue;
 
                         // تخطي الرسالة إذا تم معالجتها مسبقاً وتخزينها في قاعدة البيانات
-                        if (db.isMessageProcessed(msgId)) {
+                        // (أو استلمها المستمع المباشر للتو وما زالت قيد المعالجة)
+                        if (this._isDuplicateMessage(msgId)) {
                             continue;
                         }
 
@@ -1566,6 +1703,12 @@ class WhatsAppBot extends EventEmitter {
                 const state = await withTimeout(this.client.getState(), 30000, 'getState');
                 if (state && state !== 'CONNECTED' && state !== 'OPENING' && state !== 'PAIRING') {
                     return { ok: false, reason: `wa_state_${state}` };
+                }
+                // تصحيح ذاتي: واتساب متصل فعلياً لكن العلم يقول غير جاهز
+                if (state === 'CONNECTED' && !this.isClientReady) {
+                    console.log('🩹 [Health] واتساب متصل لكن الحالة كانت "غير جاهز" — تم التصحيح');
+                    this.isClientReady = true;
+                    this.emit('status', { ready: true, has_qr: false });
                 }
             } catch (e) {
                 return { ok: false, reason: `getState_failed: ${e.message}` };

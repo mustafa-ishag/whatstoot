@@ -118,7 +118,19 @@ function getUploads(limit = 50, offset = 0, woFilter = null, status = null) {
 
 function getUploadById(id) {
     const db = getInstance();
-    return db.prepare('SELECT * FROM uploads WHERE id = ?').get(id) || null;
+    const row = db.prepare('SELECT * FROM uploads WHERE id = ?').get(id) || null;
+    // سجلات "duplicate" لا تملك ملفاً خاصاً بها؛ نربطها بالملف الأصلي صاحب نفس البصمة
+    // حتى تفتح في المستعرض بدلاً من 404
+    if (row && !row.drive_id && row.file_hash) {
+        const original = db.prepare(
+            'SELECT drive_id, drive_url FROM uploads WHERE file_hash = ? AND drive_id IS NOT NULL AND drive_id != \'\' ORDER BY id LIMIT 1'
+        ).get(row.file_hash);
+        if (original) {
+            row.drive_id = original.drive_id;
+            row.drive_url = row.drive_url || original.drive_url;
+        }
+    }
+    return row;
 }
 
 // =============================================

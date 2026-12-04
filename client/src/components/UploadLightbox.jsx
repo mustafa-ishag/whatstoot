@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useKeys, useLockBody } from '../hooks';
+import PdfViewer from './PdfViewer';
 
 const isVideo = (name) => /\.(mp4|3gp|mov|avi|mkv|webm)$/i.test(name || '');
+const isPdf = (name) => /\.pdf$/i.test(name || '');
 
 /** عارض صور/فيديو للوحة التحكم مع التنقل والتدوير والتحميل */
 export default function UploadLightbox({ items, index, onIndexChange, onClose }) {
@@ -10,6 +12,7 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
     const [loaded, setLoaded] = useState(false);
     const [failed, setFailed] = useState(false);
     const [rotation, setRotation] = useState(0);
+    const [retryKey, setRetryKey] = useState(0);
 
     useLockBody(open);
 
@@ -17,6 +20,7 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
         setLoaded(false);
         setFailed(false);
         setRotation(0);
+        setRetryKey(0);
     }, [item?.id]);
 
     const prev = (e) => {
@@ -32,8 +36,10 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
 
     if (!item) return <div className="lightbox-overlay" />;
 
-    const src = `/api/image-full/${item.id}`;
+    const baseSrc = `/api/image-full/${item.id}`;
+    const src = retryKey ? `${baseSrc}?r=${retryKey}` : baseSrc;
     const video = isVideo(item.file_name);
+    const pdf = isPdf(item.file_name);
 
     return (
         <div className="lightbox-overlay active" onClick={onClose}>
@@ -42,10 +48,22 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
 
             <div className="lightbox-content" onClick={e => e.stopPropagation()}>
                 <button type="button" className="lightbox-close" onClick={onClose} title="إغلاق">&times;</button>
-                {!loaded && (
+                {!loaded && !pdf && (
                     <div className="lightbox-spinner" style={{ display: 'flex' }}>
                         {failed ? (
-                            <span style={{ color: 'var(--red)' }}>❌ فشل تحميل الملف</span>
+                            <>
+                                <span style={{ color: 'var(--red)' }}>❌ فشل تحميل الملف</span>
+                                <button
+                                    type="button"
+                                    className="lightbox-action-btn"
+                                    onClick={() => {
+                                        setFailed(false);
+                                        setRetryKey(k => k + 1);
+                                    }}
+                                >
+                                    🔄 إعادة المحاولة
+                                </button>
+                            </>
                         ) : (
                             <>
                                 <div className="spinner" />
@@ -55,7 +73,11 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
                     </div>
                 )}
 
-                {video ? (
+                {pdf ? (
+                    <div className="dash-pdf-box">
+                        <PdfViewer key={baseSrc} src={baseSrc} fileName={item.file_name} />
+                    </div>
+                ) : video ? (
                     <video
                         key={src}
                         src={src}
@@ -79,16 +101,16 @@ export default function UploadLightbox({ items, index, onIndexChange, onClose })
 
                 <div className="lightbox-info">
                     <span className="lightbox-wo">أمر عمل: {item.work_order}</span>{' '}
-                    <span className="lightbox-file">{video ? '🎬' : '🖼'} {item.file_name}</span>
+                    <span className="lightbox-file">{pdf ? '📄' : video ? '🎬' : '🖼'} {item.file_name}</span>
                 </div>
                 <div className="lightbox-actions">
-                    {!video && (
+                    {!video && !pdf && (
                         <button type="button" className="lightbox-action-btn" onClick={() => setRotation(r => (r + 90) % 360)}>
                             🔄 تدوير
                         </button>
                     )}
                     <a className="lightbox-action-btn" href={src} download={item.file_name || 'download'} target="_blank" rel="noreferrer">
-                        ⬇️ تحميل الصورة
+                        ⬇️ {pdf ? 'فتح / تحميل الملف' : 'تحميل الملف'}
                     </a>
                 </div>
             </div>

@@ -511,7 +511,10 @@ class SynologyUploader {
             }
 
             const buffer = Buffer.from(await response.arrayBuffer());
-            return { buffer, contentType: contentType || this.getMimeType(filePath) };
+            // Synology يرجع application/octet-stream دائماً في وضع التحميل؛ نحدد النوع من الامتداد
+            // حتى يعرض المتصفح PDF والصور والفيديو بدلاً من تنزيلها
+            const generic = !contentType || /octet-stream|force-download|binary/i.test(contentType);
+            return { buffer, contentType: generic ? this.getMimeType(filePath) : contentType };
         } catch (e) {
             if (e.name === 'AbortError') throw new Error('Download timeout');
             throw e;
@@ -673,7 +676,9 @@ class SynologyUploader {
             '.png': 'image/png', '.gif': 'image/gif',
             '.webp': 'image/webp', '.bmp': 'image/bmp',
             '.svg': 'image/svg+xml', '.tiff': 'image/tiff',
-            '.mp4': 'video/mp4', '.3gp': 'video/3gpp',
+            '.heic': 'image/heic', '.heif': 'image/heif',
+            '.mp4': 'video/mp4', '.3gp': 'video/3gpp', '.mov': 'video/quicktime',
+            '.webm': 'video/webm', '.mkv': 'video/x-matroska',
             '.pdf': 'application/pdf',
         };
         return types[ext] || 'application/octet-stream';
