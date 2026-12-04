@@ -138,11 +138,22 @@ class Watchdog {
         }
     }
 
-    /** ذاكرة الخدمة كاملة (Node + Chrome) بالميغابايت */
+    /**
+     * ذاكرة الخدمة كاملة (Node + Chrome) بالميغابايت — "working set" = الاستخدام ناقص كاش الملفات غير النشط.
+     * memory.current يحسب أيضاً كاش القرص (قراءة/كتابة الصور وكاش الوسائط) وهو قابل للتحرير فوراً،
+     * فلو اعتمدنا عليه لأعدنا تشغيل متصفح واتساب بلا داعٍ.
+     */
     getServiceMemoryMb() {
         try {
             if (this.cgroupMemoryFile) {
-                return Math.round(Number(fs.readFileSync(this.cgroupMemoryFile, 'utf8')) / (1024 * 1024));
+                const current = Number(fs.readFileSync(this.cgroupMemoryFile, 'utf8'));
+                let inactiveFile = 0;
+                try {
+                    const stat = fs.readFileSync(this.cgroupMemoryFile.replace(/memory\.current$/, 'memory.stat'), 'utf8');
+                    const m = stat.match(/^inactive_file (\d+)$/m);
+                    if (m) inactiveFile = Number(m[1]);
+                } catch (e) { }
+                return Math.round(Math.max(0, current - inactiveFile) / (1024 * 1024));
             }
         } catch (e) { }
         return Math.round(process.memoryUsage().rss / (1024 * 1024));
