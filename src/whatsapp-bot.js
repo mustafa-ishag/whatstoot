@@ -37,6 +37,9 @@ class WhatsAppBot extends EventEmitter {
         // نظام تجميع الردود
         this.uploadBatches = new Map();
         this.BATCH_DELAY_MS = 30000;
+        // دقة نسب الصور: فاصل يعتبر بعده الإرسال دفعة جديدة، ومدة انتظار رقم أمر عمل جديد
+        this.HOLD_GAP_MS = parseInt(process.env.WO_HOLD_GAP_MS || '30000', 10);
+        this.HOLD_WAIT_MS = parseInt(process.env.WO_HOLD_WAIT_MS || '60000', 10);
 
         // ذاكرة مؤقتة لحفظ آخر أمر عمل لكل مرسل
         this.recentWorkOrders = new Map();
@@ -264,6 +267,123 @@ class WhatsAppBot extends EventEmitter {
             }
             this._handleMessage(msg);
         });
+    }
+
+    _senderActivity() {
+        if (!this._lastActivity) this._lastActivity = new Map();
+        return this._lastActivity;
+    }
+
+    /**
+     * تحديد رقم أمر العمل لملف وارد بدقة:
+     * - رقم في الكابشن => يُستخدم فوراً (ويحسم أي دفعة محتجزة لنفس المرسل).
+     * - ملف ضمن نفس الدفعة (فارق أقل من HOLD_GAP_MS عن آخر رسالة للمرسل) => آخر رقم.
+     * - دفعة جديدة بعد فاصل زمني وبدون رقم => تُحتجز HOLD_WAIT_MS بانتظار رقم جديد،
+     *   فإن لم يصل تُنسب لآخر رقم. هذا يمنع نسب صور أمر عمل جديد للرقم السابق.
+     * @returns {{ wo: string|null, heldBatch: object|null }}
+     */
+    _decideWorkOrder(senderKey, caption, receivedAt, isHistoric, chatId, groupId = null, senderId = null) {
+        const activity = this._senderActivity();
+        const prevActivity = activity.get(senderKey) || 0;
+        const match = caption ? caption.match(this.woPattern) : null;
+        if (!isHistoric) activity.set(senderKey, receivedAt);
+
+        if (match) {
+            const wo = match[0];
+            this.recentWorkOrders.set(senderKey, { workOrder: wo, timestamp: Date.now() });
+            console.log(`🎯 تم استخراج رقم أمر العمل من الكابشن: ${wo}`);
+            if (!isHistoric) this._resolveHeldBatch(senderKey, wo, 'كابشن');
+            return { wo, heldBatch: null };
+        }
+
+        let cached = this.recentWorkOrders.get(senderKey);
+        let cachedValid = cached && (Date.now() - cached.timestamp < 300000);
+        // سياق قاعدة البيانات (آخر رقم رُفعت عليه ملفات هذا المرسل) حتى لا يتجاوز الاحتجاز
+        if (!cachedValid && groupId && !isHistoric) {
+            try {
+                const dbWo = require('./database').getRecentContext(groupId, senderId);
+                if (dbWo) {
+                    cached = { workOrder: dbWo, timestamp: 0 };
+                    cachedValid = true;
+                }
+            } catch (e) { }
+        }
+
+        if (isHistoric) {
+            if (cachedValid) console.log(`🧠 تم استرجاع رقم أمر العمل من الذاكرة المؤقتة: ${cached.workOrder}`);
+            return { wo: cachedValid ? cached.workOrder : null, heldBatch: null };
+        }
+
+        // دفعة محتجزة قائمة لنفس المرسل => ينضم إليها
+        const held = this._heldBatches && this._heldBatches.get(senderKey);
+        if (held && held.resolvedWo === undefined) {
+            this._extendHeldBatch(held);
+            return { wo: null, heldBatch: held };
+        }
+
+        if (!cachedValid) return { wo: null, heldBatch: null }; // لا يوجد رقم سابق: طابور الانتظار المعتاد
+
+        const lastSignal = Math.max(prevActivity, cached.timestamp);
+        if (receivedAt - lastSignal < this.HOLD_GAP_MS) {
+            console.log(`🧠 نفس الدفعة — رقم أمر العمل: ${cached.workOrder}`);
+            return { wo: cached.workOrder, heldBatch: null };
+        }
+
+        // دفعة جديدة بعد فاصل: نحتجزها بانتظار رقم أمر عمل جديد
+        const batch = {
+            senderKey,
+            chatId,
+            previousWo: cached.workOrder,
+            startedAt: Date.now(),
+            items: [],
+            timer: null,
+            resolvedWo: undefined,
+        };
+        if (!this._heldBatches) this._heldBatches = new Map();
+        this._heldBatches.set(senderKey, batch);
+        this._extendHeldBatch(batch);
+        console.log(`⏸️ دفعة جديدة بعد ${Math.round((receivedAt - lastSignal) / 1000)} ثانية — انتظار ${this.HOLD_WAIT_MS / 1000} ثانية لرقم أمر عمل جديد قبل نسبها إلى ${cached.workOrder}`);
+        return { wo: null, heldBatch: batch };
+    }
+
+    _extendHeldBatch(batch) {
+        if (batch.timer) clearTimeout(batch.timer);
+        // دقيقة بعد آخر ملف في الدفعة، وبحد أقصى 3 دقائق من بدايتها
+        const remainingCap = batch.startedAt + 3 * 60 * 1000 - Date.now();
+        const wait = Math.max(1000, Math.min(this.HOLD_WAIT_MS, remainingCap));
+        batch.timer = setTimeout(() => {
+            this._resolveHeldBatch(batch.senderKey, batch.previousWo, 'انتهاء المهلة', batch);
+        }, wait);
+    }
+
+    _addToHeldBatch(batch, payload, chatId) {
+        if (batch.resolvedWo !== undefined) {
+            // الدفعة حُسمت أثناء تحميل هذا الملف
+            payload.work_order = batch.resolvedWo || '';
+            this._enqueueImage(payload, chatId, false);
+            return;
+        }
+        batch.items.push({ payload, chatId });
+        console.log(`⏸️ ملف محتجز (${batch.items.length}) بانتظار رقم أمر العمل...`);
+    }
+
+    /** حسم دفعة محتجزة برقم أمر عمل وإرسال ملفاتها للرفع */
+    _resolveHeldBatch(senderKey, wo, reason, expected = null) {
+        if (!this._heldBatches) return;
+        const batch = this._heldBatches.get(senderKey);
+        if (!batch || (expected && batch !== expected) || batch.resolvedWo !== undefined) return;
+        if (batch.timer) clearTimeout(batch.timer);
+        batch.resolvedWo = wo || '';
+        this._heldBatches.delete(senderKey);
+        console.log(`▶️ نسب ${batch.items.length} ملف محتجز لأمر العمل ${wo} (${reason})`);
+        if (reason === 'انتهاء المهلة' && wo) {
+            // تحديث وقت آخر رقم حتى تعامل الصور التالية المباشرة كنفس الدفعة
+            this.recentWorkOrders.set(senderKey, { workOrder: wo, timestamp: Date.now() });
+        }
+        for (const { payload, chatId } of batch.items) {
+            payload.work_order = wo || '';
+            this._enqueueImage(payload, chatId, false);
+        }
     }
 
     /**
@@ -974,6 +1094,21 @@ class WhatsAppBot extends EventEmitter {
                     console.log(`🔗 نسخة HD للرسالة ${hdParentId}`);
                 }
 
+                // تحديد رقم أمر العمل قبل التحميل (بترتيب وصول الرسائل الفعلي)
+                if (!this._captionById) this._captionById = new Map();
+                let caption = WorkOrderExtractor.normalizeDigits(msg.body || '');
+                if (msg.id?.id && caption) {
+                    this._captionById.set(msg.id.id, caption);
+                    if (this._captionById.size > 500) this._captionById.delete(this._captionById.keys().next().value);
+                }
+                // نسخة HD بدون كابشن: نأخذ كابشن النسخة العادية
+                if (hdParentId && !caption) {
+                    for (let i = 0; i < 6 && !this._captionById.has(hdParentId); i++) await this._sleep(500);
+                    caption = this._captionById.get(hdParentId) || '';
+                }
+                const senderKey = `${groupId}_${senderId}`;
+                const { wo, heldBatch } = this._decideWorkOrder(senderKey, caption, receivedAt, isHistoric, msg.from, groupId, senderId);
+
                 const media = await this._downloadMediaWithRetry(msg);
                 if (!media) {
                     console.log('⚠️ فشل تحميل الميديا بعد عدة محاولات');
@@ -998,33 +1133,6 @@ class WhatsAppBot extends EventEmitter {
 
                 if (isImage) this.stats.imagesProcessed++;
                 if (isVideo) this.stats.videosProcessed++;
-
-                if (!this._captionById) this._captionById = new Map();
-                let caption = WorkOrderExtractor.normalizeDigits(msg.body || '');
-                if (msg.id?.id && caption) {
-                    this._captionById.set(msg.id.id, caption);
-                    if (this._captionById.size > 500) this._captionById.delete(this._captionById.keys().next().value);
-                }
-                // نسخة HD بدون كابشن: نأخذ كابشن النسخة العادية
-                if (hdParentId && !caption) {
-                    for (let i = 0; i < 6 && !this._captionById.has(hdParentId); i++) await this._sleep(500);
-                    caption = this._captionById.get(hdParentId) || '';
-                }
-                let wo = null;
-                const match = caption.match(this.woPattern);
-                const senderKey = `${groupId}_${senderId}`;
-
-                if (match) {
-                    wo = match[0];
-                    this.recentWorkOrders.set(senderKey, { workOrder: wo, timestamp: Date.now() });
-                    console.log(`🎯 تم استخراج رقم أمر العمل من الكابشن: ${wo}`);
-                } else {
-                    const cached = this.recentWorkOrders.get(senderKey);
-                    if (cached && (Date.now() - cached.timestamp < 300000)) {
-                        wo = cached.workOrder;
-                        console.log(`🧠 تم استرجاع رقم أمر العمل من الذاكرة المؤقتة: ${wo}`);
-                    }
-                }
 
                 // نسخة عادية لها نسخة HD؟ نرفع HD فقط
                 if (!hdParentId && (isImage || isVideo)) {
@@ -1063,7 +1171,11 @@ class WhatsAppBot extends EventEmitter {
                     message_id: msg.id._serialized,
                 };
 
-                this._enqueueImage(payload, msg.from, isHistoric);
+                if (heldBatch) {
+                    this._addToHeldBatch(heldBatch, payload, msg.from);
+                } else {
+                    this._enqueueImage(payload, msg.from, isHistoric);
+                }
                 return;
             }
 
@@ -1088,6 +1200,11 @@ class WhatsAppBot extends EventEmitter {
                 const senderKey = `${groupId}_${senderId}`;
                 this.recentWorkOrders.set(senderKey, { workOrder: wo, timestamp: Date.now() });
                 console.log(`🎯 تم حفظ رقم أمر العمل من الرسالة النصية: ${wo}`);
+                if (!isHistoric) {
+                    this._senderActivity().set(senderKey, Date.now());
+                    // صور محتجزة بانتظار رقم جديد؟ تُنسب لهذا الرقم
+                    this._resolveHeldBatch(senderKey, wo, 'رقم جديد');
+                }
             }
 
             this.stats.textProcessed++;
