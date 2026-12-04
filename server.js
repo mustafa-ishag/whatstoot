@@ -9,6 +9,10 @@
  * 5. Dashboard (كان PHP index)
  */
 
+// توقيت التطبيق: الرياض (يمكن تغييره عبر APP_TIMEZONE) — يجب ضبطه قبل أي استخدام للتاريخ
+process.env.APP_TIMEZONE = process.env.APP_TIMEZONE || 'Asia/Riyadh';
+process.env.TZ = process.env.APP_TIMEZONE;
+
 const express = require('express');
 const path = require('path');
 const fs = require('fs');

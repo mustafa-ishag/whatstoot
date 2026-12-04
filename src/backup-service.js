@@ -64,7 +64,7 @@ class BackupService {
             this._ensureBackupDir();
 
             const now = new Date();
-            const dateStr = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const dateStr = require('./utils/time').localDateTime(now).replace(' ', 'T').replace(/:/g, '-');
             const fileName = `backup_${dateStr}.sqlite`;
             const destPath = path.join(this.backupDir, fileName);
 

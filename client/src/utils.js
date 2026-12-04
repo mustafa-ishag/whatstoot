@@ -16,10 +16,28 @@ export function isEmergencyWO(wo) {
     return /^4\d{9}$/.test(String(wo));
 }
 
-function parseDate(dateStr) {
+// كل التواريخ تُعرض بتوقيت الرياض وبالتقويم الميلادي
+export const TIMEZONE = 'Asia/Riyadh';
+const LOCALE = 'ar-SA-u-ca-gregory';
+
+/**
+ * السيرفر يخزن الأوقات بتوقيت UTC بصيغة "YYYY-MM-DD HH:mm:ss" بدون علامة توقيت،
+ * لذلك نعاملها كـ UTC (وإلا كان المتصفح يعتبرها توقيتاً محلياً فتظهر متأخرة 3 ساعات).
+ */
+export function parseDate(dateStr) {
     if (!dateStr) return null;
-    const d = new Date(String(dateStr).replace(' ', 'T'));
+    if (dateStr instanceof Date) return dateStr;
+    let s = String(dateStr).trim().replace(' ', 'T');
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) s += 'Z';
+    const d = new Date(s);
     return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** "YYYY-MM-DD" بتوقيت الرياض */
+export function riyadhDateKey(dateLike = new Date()) {
+    const d = dateLike instanceof Date ? dateLike : parseDate(dateLike);
+    if (!d) return '';
+    return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 }
 
 /** وقت نسبي (الآن، 5 دقيقة، 3 ساعة) أو تاريخ */
@@ -31,13 +49,13 @@ export function formatRelative(dateStr) {
     if (diffMins < 60) return `${diffMins} دقيقة`;
     const diffHours = Math.floor(diffMins / 60);
     if (diffHours < 24) return `${diffHours} ساعة`;
-    return date.toLocaleDateString('ar-SA', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return date.toLocaleString(LOCALE, { timeZone: TIMEZONE, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 export function formatDate(dateStr) {
     const date = parseDate(dateStr);
     if (!date) return dateStr || '';
-    return date.toLocaleDateString('ar-SA', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return date.toLocaleString(LOCALE, { timeZone: TIMEZONE, year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 export function formatDuration(seconds) {

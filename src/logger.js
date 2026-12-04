@@ -40,13 +40,13 @@ class Logger {
      * تسجيل حدث
      */
     _log(level, message, context = {}) {
-        const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19);
+        const timestamp = require('./utils/time').localDateTime(); // توقيت الرياض
         const levelUpper = level.toUpperCase();
         const contextStr = Object.keys(context).length > 0 ? ' ' + JSON.stringify(context) : '';
 
         // كتابة في ملف يومي
         const logLine = `[${timestamp}] [${levelUpper}] ${message}${contextStr}\n`;
-        const today = new Date().toISOString().substring(0, 10);
+        const today = require('./utils/time').localDate();
         const logFile = path.join(this.logsPath, `${today}.log`);
 
         try {
@@ -97,7 +97,7 @@ class Logger {
      * قراءة ملف لوق يومي
      */
     readLogFile(date = null, lines = 100) {
-        date = date || new Date().toISOString().substring(0, 10);
+        date = date || require('./utils/time').localDate();
         const logFile = path.join(this.logsPath, `${date}.log`);
 
         if (!fs.existsSync(logFile)) return '';

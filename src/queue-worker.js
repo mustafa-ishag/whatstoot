@@ -69,7 +69,7 @@ class QueueWorker {
             // 4. طباعة حالة كل 60 دورة (5 دقائق)
             if (this.cycleCount % 60 === 0) {
                 const stats = db.getStats();
-                console.log(`[${new Date().toLocaleTimeString('en-GB')}] 📊 Total: ${stats.total_uploads} | Today: ${stats.today_uploads} | Pending: ${stats.pending}`);
+                console.log(`[${new Date().toLocaleTimeString('en-GB', { timeZone: require('./utils/time').TIMEZONE })}] 📊 Total: ${stats.total_uploads} | Today: ${stats.today_uploads} | Pending: ${stats.pending}`);
             }
 
         } catch (e) {

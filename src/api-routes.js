@@ -135,7 +135,8 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
                     queue_processing: bot.isProcessing,
                     monitored_groups: bot.monitoredGroups,
                 },
-                server_time: new Date().toISOString().replace('T', ' ').substring(0, 19),
+                server_time: require('./utils/time').localDateTime(),
+                timezone: require('./utils/time').TIMEZONE,
             });
         } catch (e) {
             res.status(500).json({ success: false, message: e.message });
@@ -659,7 +660,7 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
             res.json({
                 success: true,
                 logs: content,
-                date: date || new Date().toISOString().substring(0, 10),
+                date: date || require('./utils/time').localDate(),
             });
         } catch (e) {
             res.status(500).json({ success: false, message: e.message });

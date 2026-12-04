@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { formatDate, isEmergencyWO } from '../../utils';
+import { formatDate, isEmergencyWO, parseDate, riyadhDateKey } from '../../utils';
 import { useDebounced } from '../../hooks';
 
 const DATE_FILTERS = [
@@ -64,11 +64,11 @@ export default function WorkOrderList({ orders, loading, error, onRetry }) {
         let list = orders;
         const now = Date.now();
         if (dateFilter === 'today') {
-            const today = new Date().toISOString().slice(0, 10);
-            list = list.filter(wo => wo.last_activity && String(wo.last_activity).startsWith(today));
+            const today = riyadhDateKey();
+            list = list.filter(wo => wo.last_activity && riyadhDateKey(wo.last_activity) === today);
         } else if (dateFilter === 'week') {
             const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
-            list = list.filter(wo => wo.last_activity && new Date(String(wo.last_activity).replace(' ', 'T')).getTime() >= weekAgo);
+            list = list.filter(wo => wo.last_activity && (parseDate(wo.last_activity)?.getTime() || 0) >= weekAgo);
         } else if (dateFilter === 'emergency') {
             list = list.filter(wo => isEmergencyWO(wo));
         }

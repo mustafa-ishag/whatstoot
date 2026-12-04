@@ -301,10 +301,13 @@ function cleanOldLogs(days = 30) {
 function getStats() {
     const db = getInstance();
 
-    const today = new Date().toISOString().substring(0, 10);
+    // "اليوم" و"الأسبوع" بتوقيت الرياض (الأوقات مخزنة بـ UTC)
+    const time = require('./utils/time');
+    const todayLocal = time.localDate();
+    const todayStartUtc = time.localDayStartUtc(todayLocal);
 
     const totalUploads = db.prepare("SELECT COUNT(*) as c FROM uploads WHERE status = 'completed'").get().c;
-    const todayUploads = db.prepare("SELECT COUNT(*) as c FROM uploads WHERE status = 'completed' AND DATE(uploaded_at) = ?").get(today).c;
+    const todayUploads = db.prepare("SELECT COUNT(*) as c FROM uploads WHERE status = 'completed' AND uploaded_at >= ?").get(todayStartUtc).c;
     const uniqueWO = db.prepare("SELECT COUNT(DISTINCT work_order) as c FROM uploads WHERE work_order != 'UNSORTED' AND status = 'completed'").get().c;
     const unsorted = db.prepare("SELECT COUNT(*) as c FROM uploads WHERE work_order = 'UNSORTED' AND status = 'completed'").get().c;
     const pending = db.prepare("SELECT COUNT(*) as c FROM queue WHERE status = 'waiting'").get().c;
@@ -312,12 +315,12 @@ function getStats() {
     const failed = db.prepare("SELECT COUNT(*) as c FROM uploads WHERE status = 'failed'").get().c;
 
     // رفعات هذا الأسبوع
-    const now = new Date();
-    const dayOfWeek = now.getDay() || 7; // Sunday = 7
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - dayOfWeek + 1);
-    const weekStart = monday.toISOString().substring(0, 10);
-    const weekUploads = db.prepare("SELECT COUNT(*) as c FROM uploads WHERE status = 'completed' AND DATE(uploaded_at) >= ?").get(weekStart).c;
+    const [ty, tm, td] = todayLocal.split('-').map(Number);
+    const todayDate = new Date(Date.UTC(ty, tm - 1, td));
+    const dayOfWeek = todayDate.getUTCDay() || 7; // Sunday = 7
+    todayDate.setUTCDate(todayDate.getUTCDate() - dayOfWeek + 1);
+    const weekStartUtc = time.localDayStartUtc(todayDate.toISOString().substring(0, 10));
+    const weekUploads = db.prepare("SELECT COUNT(*) as c FROM uploads WHERE status = 'completed' AND uploaded_at >= ?").get(weekStartUtc).c;
 
     return {
         total_uploads: totalUploads,

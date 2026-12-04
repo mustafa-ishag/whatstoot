@@ -189,7 +189,7 @@ class DriveUploader {
      */
     buildFileName(workOrder, extension) {
         const now = new Date();
-        const timestamp = now.toISOString().replace(/[-:T]/g, '').substring(0, 15).replace(/(\d{8})(\d{6})/, '$1_$2');
+        const timestamp = require('./utils/time').fileStamp(now); // توقيت الرياض
         const ext = extension.replace(/^\./, '').toLowerCase();
         return `WO${workOrder}_${timestamp}.${ext}`;
     }

@@ -136,7 +136,7 @@ class AlertService {
                         <div style="background: #fef2f2; border-right: 4px solid #ef4444; padding: 14px; margin: 20px 0; border-radius: 4px;">
                             <p style="margin: 0; color: #991b1b; font-size: 14px;">يرجى الدخول إلى لوحة التحكم ومسح الرمز لضمان استمرار استقبال الصور والرسائل دون انقطاع.</p>
                         </div>
-                        <p style="font-size: 13px; color: #777;">تم إرسال هذا التنبيه تلقائياً في: ${new Date().toLocaleString('ar-SA')}</p>
+                        <p style="font-size: 13px; color: #777;">تم إرسال هذا التنبيه تلقائياً في: ${require('./utils/time').formatArabic()}</p>
                     </div>
                 </div>
             </div>
@@ -168,7 +168,7 @@ class AlertService {
                         <p>تم رصد انقطاع في جلسة واتساب.</p>
                         <p><strong>سبب الانقطاع:</strong> <code style="background: #f1f5f9; padding: 2px 6px; border-radius: 4px;">${reason}</code></p>
                         <p>سيقوم النظام بمحاولة إعادة الاتصال تلقائياً، وإذا تطلب الأمر رمز QR فسيتم إشعارك فوراً.</p>
-                        <p style="font-size: 13px; color: #777; margin-top: 20px;">الوقت: ${new Date().toLocaleString('ar-SA')}</p>
+                        <p style="font-size: 13px; color: #777; margin-top: 20px;">الوقت: ${require('./utils/time').formatArabic()}</p>
                     </div>
                 </div>
             </div>
@@ -200,7 +200,7 @@ class AlertService {
                     <div style="padding: 24px; color: #333333; line-height: 1.6;">
                         <p><strong>عنوان الخطأ:</strong> ${title}</p>
                         <pre style="background: #1e293b; color: #f8fafc; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 12px; direction: ltr;">${errorMsg}</pre>
-                        <p style="font-size: 13px; color: #777;">الوقت: ${new Date().toLocaleString('ar-SA')}</p>
+                        <p style="font-size: 13px; color: #777;">الوقت: ${require('./utils/time').formatArabic()}</p>
                     </div>
                 </div>
             </div>
@@ -229,7 +229,7 @@ class AlertService {
                     <div style="padding: 24px; color: #333333; line-height: 1.6;">
                         <p>تهانينا! نظام تنبيهات <strong>WhatsToot</strong> يعمل بنجاح عبر خادم Google SMTP.</p>
                         <p>تم ربط هذا البريد (<code>${to}</code>) لاستقبال التنبيهات الإدارية الحرجة وحالات انقطاع واتساب.</p>
-                        <p style="font-size: 13px; color: #777; margin-top: 20px;">الوقت: ${new Date().toLocaleString('ar-SA')}</p>
+                        <p style="font-size: 13px; color: #777; margin-top: 20px;">الوقت: ${require('./utils/time').formatArabic()}</p>
                     </div>
                 </div>
             </div>
