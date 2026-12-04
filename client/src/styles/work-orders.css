@@ -1,0 +1,678 @@
+/* أنماط مستعرض أوامر العمل — محصورة داخل .page-wo حتى لا تتعارض مع لوحة التحكم */
+.page-wo {
+        /* أنماط مستعرض أوامر العمل المتقدم */
+        .wo-explorer-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 24px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .wo-search-box {
+            display: flex;
+            align-items: center;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 4px 12px;
+            width: 320px;
+            max-width: 100%;
+            transition: var(--transition);
+        }
+        .wo-search-box:focus-within {
+            border-color: var(--blue);
+            box-shadow: 0 0 0 3px rgba(66, 133, 244, 0.2);
+        }
+
+        /* أزرار مجلدات المجموعات الفرعية */
+        .group-pill-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 16px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            cursor: pointer;
+            transition: var(--transition);
+        }
+        .group-pill-btn:hover {
+            border-color: var(--blue);
+            background: rgba(66, 133, 244, 0.1);
+        }
+        .group-pill-btn.active {
+            background: var(--blue);
+            color: #fff;
+            border-color: var(--blue);
+        }
+        .group-pill-badge {
+            background: rgba(255, 255, 255, 0.2);
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 0.75rem;
+        }
+        .group-pill-btn:not(.active) .group-pill-badge {
+            background: var(--bg-input);
+            color: var(--text-secondary);
+        }
+        .wo-search-box input {
+            border: none;
+            background: transparent;
+            color: var(--text-primary);
+            padding: 8px;
+            width: 100%;
+            font-size: 0.95rem;
+            outline: none;
+            font-family: inherit;
+        }
+
+        /* شبكة أوامر العمل */
+        .wo-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 20px;
+        }
+
+        .wo-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            cursor: pointer;
+            transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+            position: relative;
+            overflow: hidden;
+        }
+        .wo-card:hover {
+            transform: translateY(-4px);
+            border-color: var(--blue);
+            box-shadow: var(--shadow-lg);
+            background: var(--bg-card-hover);
+        }
+        .wo-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            right: 0;
+            left: 0;
+            height: 4px;
+            background: linear-gradient(90deg, var(--blue), var(--purple));
+            opacity: 0;
+            transition: opacity 0.2s ease;
+        }
+        .wo-card:hover::before {
+            opacity: 1;
+        }
+
+        .wo-card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 14px;
+        }
+        .wo-number {
+            font-size: 1.3rem;
+            font-weight: 800;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .wo-badge {
+            background: var(--blue-soft);
+            color: var(--blue);
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: 700;
+        }
+        .badge-emergency {
+            background: rgba(239, 68, 68, 0.15);
+            color: #ef4444;
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            padding: 3px 8px;
+            border-radius: 12px;
+            font-size: 0.75rem;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .wo-card-meta {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin-bottom: 16px;
+        }
+        .wo-meta-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .wo-card-preview {
+            height: 120px;
+            background: var(--bg-input);
+            border-radius: var(--radius);
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 14px;
+            border: 1px solid var(--border);
+        }
+        .wo-card-preview img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transition: transform 0.3s ease;
+        }
+        .wo-card:hover .wo-card-preview img {
+            transform: scale(1.05);
+        }
+
+        /* عرض مجلد أمر العمل الفردي */
+        .wo-detail-view {
+            display: none;
+        }
+        .wo-detail-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 16px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            padding: 16px 20px;
+            border-radius: var(--radius-lg);
+            margin-bottom: 24px;
+        }
+
+        .gallery-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 16px;
+        }
+
+        .gallery-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            overflow: hidden;
+            position: relative;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+            display: flex;
+            flex-direction: column;
+        }
+        .gallery-card:hover {
+            transform: translateY(-2px);
+            box-shadow: var(--shadow);
+            border-color: var(--blue);
+        }
+        .gallery-card.selected {
+            border-color: var(--green);
+            box-shadow: 0 0 0 2px var(--green);
+        }
+
+        .gallery-thumb-wrap {
+            position: relative;
+            width: 100%;
+            padding-top: 80%; /* 4:3 Aspect Ratio */
+            background: var(--bg-input);
+            cursor: pointer;
+            overflow: hidden;
+        }
+        .gallery-thumb-wrap img {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transition: transform 0.3s ease;
+        }
+        .gallery-thumb-wrap:hover img {
+            transform: scale(1.04);
+        }
+
+        .gallery-checkbox {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            width: 24px;
+            height: 24px;
+            border-radius: 6px;
+            background: rgba(0,0,0,0.6);
+            border: 2px solid #fff;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 2;
+            transition: var(--transition);
+        }
+        .gallery-checkbox.checked {
+            background: var(--green);
+            border-color: var(--green);
+        }
+        .gallery-checkbox.checked::after {
+            content: '✓';
+            color: #fff;
+            font-size: 14px;
+            font-weight: 800;
+        }
+
+        .gallery-info {
+            padding: 10px 12px;
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .gallery-filename {
+            font-weight: 700;
+            color: var(--text-primary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .gallery-actions {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 6px 12px 10px;
+            border-top: 1px solid var(--border);
+        }
+
+        /* ── Breadcrumb Navigation ── */
+        .wo-breadcrumb {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.95rem;
+            font-weight: 600;
+            margin-bottom: 16px;
+            background: var(--bg-card);
+            padding: 10px 18px;
+            border-radius: var(--radius);
+            border: 1px solid var(--border);
+            flex-wrap: wrap;
+        }
+        .crumb-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--blue);
+            cursor: pointer;
+            transition: color 0.2s;
+            text-decoration: none;
+        }
+        .crumb-item:hover {
+            text-decoration: underline;
+        }
+        .crumb-separator {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+        }
+        .crumb-item.active {
+            color: var(--text-primary);
+            cursor: default;
+            font-weight: 700;
+            text-decoration: none;
+        }
+
+        /* ── مجلدات المجموعات الفرعية (Subfolders View) ── */
+        .subfolders-container {
+            margin-bottom: 25px;
+        }
+        .subfolders-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        .subfolders-title {
+            font-size: 1.2rem;
+            font-weight: 800;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .subfolders-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+            gap: 16px;
+        }
+        .subfolder-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            padding: 18px;
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            position: relative;
+            overflow: hidden;
+        }
+        .subfolder-card:hover {
+            transform: translateY(-3px);
+            border-color: var(--blue);
+            background: var(--bg-card-hover);
+            box-shadow: var(--shadow-lg);
+        }
+        .subfolder-icon {
+            width: 52px;
+            height: 52px;
+            border-radius: 14px;
+            background: rgba(66, 133, 244, 0.12);
+            color: var(--blue);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.8rem;
+            flex-shrink: 0;
+            transition: transform 0.2s ease;
+        }
+        .subfolder-card:hover .subfolder-icon {
+            transform: scale(1.08);
+        }
+        .subfolder-icon.email {
+            background: rgba(234, 67, 53, 0.12);
+            color: #ea4335;
+        }
+        .subfolder-info {
+            flex: 1;
+            min-width: 0;
+        }
+        .subfolder-name {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            margin-bottom: 4px;
+        }
+        .subfolder-meta {
+            font-size: 0.82rem;
+            color: var(--text-secondary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .subfolder-badge {
+            background: var(--bg-input);
+            color: var(--text-secondary);
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            border: 1px solid var(--border);
+        }
+        .subfolder-arrow {
+            color: var(--text-muted);
+            font-size: 1.1rem;
+            transition: transform 0.2s ease, color 0.2s ease;
+        }
+        .subfolder-card:hover .subfolder-arrow {
+            transform: translateX(-4px);
+            color: var(--blue);
+        }
+
+        /* ── أزرار تبديل نمط العرض ── */
+        .view-mode-tabs {
+            display: flex;
+            background: var(--bg-input);
+            padding: 3px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            gap: 3px;
+        }
+        .view-mode-btn {
+            background: transparent;
+            border: none;
+            color: var(--text-secondary);
+            padding: 6px 12px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-family: inherit;
+        }
+        .view-mode-btn:hover {
+            color: var(--text-primary);
+        }
+        .view-mode-btn.active {
+            background: var(--bg-card);
+            color: var(--blue);
+            box-shadow: 0 1px 4px rgba(0,0,0,0.15);
+        }
+
+        /* ── أقسام العرض المقسم (Partitioned Sections) ── */
+        .folder-section {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            padding: 20px;
+            margin-bottom: 24px;
+        }
+        .folder-section-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 16px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--border);
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        .folder-section-title {
+            font-size: 1.15rem;
+            font-weight: 800;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        /* شريط الإجراءات العائم للملفات المحددة */
+        .floating-action-bar {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%) translateY(120px);
+            background: var(--bg-card);
+            border: 1px solid var(--border-hover);
+            box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+            border-radius: 40px;
+            padding: 12px 24px;
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            z-index: 900;
+            transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .floating-action-bar.active {
+            transform: translateX(-50%) translateY(0);
+        }
+
+        /* نافذة النقل Modal */
+        .wo-modal {
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.75);
+            backdrop-filter: blur(8px);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            padding: 20px;
+        }
+        .wo-modal.active {
+            display: flex;
+        }
+        .wo-modal-content {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            width: 480px;
+            max-width: 100%;
+            padding: 24px;
+            box-shadow: var(--shadow-lg);
+        }
+
+        /* 📱 Mobile Responsiveness for Work Orders Explorer */
+        @media (max-width: 768px) {
+            .wo-explorer-header {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 12px;
+            }
+            .wo-search-box {
+                width: 100%;
+            }
+            .wo-grid {
+                grid-template-columns: repeat(2, 1fr);
+                gap: 12px;
+            }
+            .wo-card {
+                padding: 14px;
+            }
+            .wo-number {
+                font-size: 1.1rem;
+            }
+            .wo-card-preview {
+                height: 90px;
+            }
+            .wo-detail-bar {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 12px;
+                padding: 14px;
+            }
+            .gallery-grid {
+                grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+                gap: 10px;
+            }
+            .floating-action-bar {
+                bottom: 16px;
+                left: 12px;
+                right: 12px;
+                transform: translateY(120px);
+                border-radius: 16px;
+                padding: 10px 14px;
+                gap: 8px;
+                justify-content: space-between;
+                width: auto;
+            }
+            .floating-action-bar.active {
+                transform: translateY(0);
+            }
+            .wo-modal {
+                align-items: flex-end;
+                padding: 0;
+            }
+            .wo-modal-content {
+                width: 100%;
+                border-radius: 24px 24px 0 0;
+                padding: 24px 20px 36px;
+                animation: slideUpSheet 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            }
+        }
+
+        @media (max-width: 400px) {
+            .wo-grid {
+                grid-template-columns: 1fr;
+            }
+            .gallery-grid {
+                grid-template-columns: repeat(2, 1fr);
+                gap: 8px;
+            }
+        }
+
+        /* Lightbox فائق السرعة */
+        .fast-lightbox {
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.92);
+            backdrop-filter: blur(10px);
+            display: none;
+            flex-direction: column;
+            z-index: 1100;
+        }
+        .fast-lightbox.active {
+            display: flex;
+        }
+        .lightbox-topbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 24px;
+            color: #fff;
+            background: rgba(0,0,0,0.4);
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+        }
+        .lightbox-stage {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            overflow: hidden;
+            padding: 20px;
+        }
+        .lightbox-stage img {
+            max-width: 95%;
+            max-height: 85vh;
+            object-fit: contain;
+            border-radius: var(--radius);
+            box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+            transition: transform 0.2s ease;
+        }
+        .lightbox-nav-btn {
+            position: absolute;
+            top: 50%;
+            transform: translateY(-50%);
+            background: rgba(255,255,255,0.15);
+            color: #fff;
+            border: none;
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            font-size: 1.5rem;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: var(--transition);
+        }
+        .lightbox-nav-btn:hover {
+            background: rgba(255,255,255,0.3);
+        }
+        .lightbox-prev { right: 24px; }
+        .lightbox-next { left: 24px; }
+}

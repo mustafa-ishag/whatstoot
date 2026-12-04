@@ -83,7 +83,13 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
 
         sseClients.add(res);
 
+        // نبضة كل 25 ثانية حتى لا تُغلق البروكسيات الاتصال ويعرف المتصفح أن الخادم حي
+        const heartbeat = setInterval(() => {
+            try { res.write(': ping\n\n'); } catch (e) { }
+        }, 25000);
+
         req.on('close', () => {
+            clearInterval(heartbeat);
             sseClients.delete(res);
         });
     });
@@ -154,10 +160,12 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
                     heap_used_mb: (mem.heapUsed / (1024 * 1024)).toFixed(1),
                     heap_total_mb: (mem.heapTotal / (1024 * 1024)).toFixed(1),
                 },
+                watchdog: req.app.locals.watchdog ? req.app.locals.watchdog.snapshot() : null,
                 services: {
                     whatsapp: {
                         ready: !!(bot && bot.isClientReady),
                         has_qr: !!(bot && bot.qrCodeData),
+                        ...(bot && typeof bot.getStatusSnapshot === 'function' ? bot.getStatusSnapshot() : {}),
                     },
                     email_reader: {
                         enabled: config.EMAIL_ENABLED,
@@ -428,6 +436,7 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
             queue_size: bot.uploadQueue.length,
             queue_processing: bot.isProcessing,
             monitored_groups: bot.monitoredGroups,
+            connection: typeof bot.getStatusSnapshot === 'function' ? bot.getStatusSnapshot() : null,
         });
     };
 
@@ -854,7 +863,9 @@ function register(app, bot, uploader, logger, emailReader, alertService = null, 
             for (const f of files) {
                 const gName = f.group_name || 'عام';
                 if (!groupsMap.has(gName)) {
-                    const isEmail = gName.toLowerCase().includes('email') || gName.toLowerCase().includes('mail') || (f.sender && f.sender.includes('@'));
+                    // معرّفات واتساب مثل lid@123 أو 9665..@c.us تحتوي @ لكنها ليست بريداً — نطابق عنوان بريد حقيقي فقط
+                    const senderIsEmail = !!(f.sender && /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(String(f.sender).trim()));
+                    const isEmail = gName.toLowerCase().includes('email') || gName.toLowerCase().includes('mail') || senderIsEmail;
                     groupsMap.set(gName, {
                         name: gName,
                         count: 0,

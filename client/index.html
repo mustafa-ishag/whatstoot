@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsToot — لوحة التحكم</title>
+    <meta name="description" content="لوحة تحكم بوت واتساب لتنظيم صور أوامر العمل">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/png" href="/logo.png">
+    <script>
+        // تطبيق الثيم قبل الرسم لتفادي الوميض
+        try { document.documentElement.setAttribute('data-theme', localStorage.getItem('whatstoot_theme') || 'dark'); } catch (e) {}
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+</body>
+</html>

@@ -71,6 +71,8 @@ const AUTO_REPLY_ENABLED = envBool('AUTO_REPLY_ENABLED', true);
 // Server Settings
 // =============================================
 const PORT = envInt('PORT', 3000);
+// 0.0.0.0 = متاح من الخارج مباشرة. ضع 127.0.0.1 إذا كانت اللوحة خلف nginx فقط
+const HOST = env('HOST', '0.0.0.0');
 const API_KEY = env('API_KEY', 'whatstoot_bot_2026_secure_key');
 
 // =============================================
@@ -114,7 +116,7 @@ module.exports = {
     // App
     APP_ENV, APP_URL, APP_DEBUG, APP_TIMEZONE, AUTO_REPLY_ENABLED,
     // Server
-    PORT, API_KEY,
+    PORT, HOST, API_KEY,
     // Groups
     MONITORED_GROUPS,
     // Email

@@ -1,0 +1,7 @@
+[Unit]
+Description=WhatsToot external health check
+After=whatstoot.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/whatstoot/deploy/healthcheck.sh

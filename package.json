@@ -1,11 +1,13 @@
 {
     "name": "whatstoot",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "description": "WhatsApp bot for organizing work order images — Node.js edition",
     "main": "server.js",
     "scripts": {
         "start": "node server.js",
-        "dev": "node --watch server.js"
+        "dev": "node --watch server.js",
+        "build:client": "npm --prefix client ci && npm --prefix client run build",
+        "dev:client": "npm --prefix client run dev"
     },
     "dependencies": {
         "archiver": "^7.0.1",

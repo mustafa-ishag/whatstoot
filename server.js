@@ -109,6 +109,28 @@ app.use((req, res, next) => {
 });
 
 // خدمة الملفات الثابتة (Dashboard)
+// الواجهة الجديدة (React) تُبنى في client/dist — وإن لم تكن مبنية نعود للواجهة القديمة
+const reactDist = path.join(config.BASE_PATH, 'client', 'dist');
+const hasReactBuild = fs.existsSync(path.join(reactDist, 'index.html'));
+if (hasReactBuild) {
+    // روابط الواجهة القديمة => الواجهة الجديدة
+    app.get('/work-orders.html', (req, res) => res.redirect(301, '/work-orders'));
+    app.get('/index.html', (req, res) => res.redirect(301, '/'));
+    app.use(express.static(reactDist, {
+        index: 'index.html',
+        setHeaders: (res, filePath) => {
+            // ملفات assets تحمل بصمة في اسمها => تخزين طويل، index.html => بدون تخزين
+            if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+                res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else {
+                res.setHeader('Cache-Control', 'no-cache');
+            }
+        },
+    }));
+    console.log('🖥️ Dashboard: React build (client/dist)');
+} else {
+    console.log('🖥️ Dashboard: legacy (public/) — شغّل npm run build:client لبناء الواجهة الجديدة');
+}
 app.use(express.static(path.join(config.BASE_PATH, 'public')));
 
 // =============================================
@@ -150,12 +172,22 @@ setInterval(() => {
 // =============================================
 // 9. تسجيل API Routes
 // =============================================
+const Watchdog = require('./src/watchdog');
+const watchdog = new Watchdog(bot, logger, {
+    memorySoftLimitMb: parseInt(process.env.WATCHDOG_MEMORY_MB, 10) || 2200,
+});
+app.locals.watchdog = watchdog;
+
 const apiRoutes = require('./src/api-routes');
 apiRoutes.register(app, bot, uploader, logger, emailReader, alertService, backupService, tempCleaner);
 
-// Dashboard route (fallback)
-app.get('/', (req, res) => {
-    res.sendFile(path.join(config.BASE_PATH, 'public', 'index.html'));
+// Dashboard routes (SPA fallback)
+const dashboardIndex = hasReactBuild
+    ? path.join(reactDist, 'index.html')
+    : path.join(config.BASE_PATH, 'public', 'index.html');
+app.get(['/', '/work-orders', '/work-orders/{*rest}'], (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(dashboardIndex);
 });
 
 // =============================================
@@ -168,49 +200,9 @@ const worker = new QueueWorker(uploader, logger, (chatId, message) => {
 
 
 // =============================================
-// 9. بدء التشغيل — مع حجز البورت إجبارياً
+// 9. بدء التشغيل
 // =============================================
-const { execSync } = require('child_process');
-
-function forceKillPort(port) {
-    const myPid = String(process.pid);
-    try {
-        if (process.platform === 'win32') {
-            const result = execSync(`netstat -ano | findstr :${port} | findstr LISTENING`, { encoding: 'utf8' });
-            const lines = result.trim().split('\n');
-            for (const line of lines) {
-                const pid = line.trim().split(/\s+/).pop();
-                if (pid && pid !== '0' && pid !== myPid) {
-                    try { execSync(`taskkill /F /PID ${pid}`); } catch(e) {}
-                    console.log(`🔪 تم قتل العملية ${pid} على البورت ${port}`);
-                }
-            }
-        } else {
-            const result = execSync(`lsof -t -i :${port}`, { encoding: 'utf8' });
-            const pids = result.trim().split('\n').filter(Boolean);
-            for (const pid of pids) {
-                if (pid !== myPid) {
-                    try { execSync(`kill -9 ${pid}`); } catch(e) {}
-                    console.log(`🔪 تم قتل العملية ${pid} على البورت ${port}`);
-                } else {
-                    console.log(`⏭️ تم تجاهل العملية الحالية (PID ${myPid})`);
-                }
-            }
-        }
-    } catch (e) {
-        // لا توجد عملية على البورت — ممتاز
-        console.log(`✅ البورت ${port} متاح`);
-    }
-}
-
-// حجز البورت إجبارياً
-console.log(`🔒 جاري حجز البورت ${config.PORT} إجبارياً...`);
-forceKillPort(config.PORT);
-
-// انتظار قصير حتى يتحرر البورت ثم التشغيل
-setTimeout(() => {
-
-const server = app.listen(config.PORT, () => {
+const server = app.listen(config.PORT, config.HOST, () => {
     console.log('');
     console.log('╔══════════════════════════════════════════╗');
     console.log('║   ✅ WhatsToot Bot — Ready!              ║');
@@ -235,9 +227,10 @@ const server = app.listen(config.PORT, () => {
     console.log(`   POST /api/check-email    — فحص البريد يدوياً`);
     console.log('');
 
-    // بدء WhatsApp Bot
+    // بدء WhatsApp Bot + الحارس
     console.log('⏳ جاري تهيئة واتساب...\n');
     bot.initialize();
+    watchdog.start();
 
     // بدء Queue Worker (بعد 3 ثوان)
     setTimeout(() => {
@@ -255,34 +248,33 @@ const server = app.listen(config.PORT, () => {
     }
 });
 
-// معالجة خطأ البورت المحجوز — محاولة واحدة فقط
-let retryCount = 0;
+// لا تقتل أي عملية أخرى: إذا كان البورت محجوزاً نخرج ويعيد systemd المحاولة بعد 10 ثوانٍ
 server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE' && retryCount < 1) {
-        retryCount++;
-        console.error(`❌ البورت ${config.PORT} محجوز! جاري المحاولة مرة أخيرة...`);
-        forceKillPort(config.PORT);
-        setTimeout(() => {
-            server.listen(config.PORT);
-        }, 3000);
-    } else if (err.code === 'EADDRINUSE') {
-        console.error(`❌ فشل حجز البورت ${config.PORT} نهائياً. أوقف العملية المحجوزة يدوياً:`);
-        console.error(`   sudo lsof -i :${config.PORT}`);
-        console.error(`   sudo kill -9 <PID>`);
-        process.exit(1);
+    if (err.code === 'EADDRINUSE') {
+        console.error(`❌ البورت ${config.PORT} محجوز من عملية أخرى. تحقق بالأمر: sudo ss -ltnp | grep :${config.PORT}`);
     } else {
         console.error('❌ خطأ في السيرفر:', err.message);
-        process.exit(1);
     }
+    process.exit(1);
 });
 
-}, 1000); // نهاية setTimeout للانتظار بعد قتل العملية
+// مهلات HTTP حتى لا تبقى اتصالات معلقة إلى الأبد
+server.requestTimeout = 10 * 60 * 1000; // تنزيل ZIP كبير قد يأخذ وقتاً
+server.headersTimeout = 65 * 1000;
+server.keepAliveTimeout = 61 * 1000;
 
 // =============================================
 // معالجة إيقاف التطبيق بشكل آمن
 // =============================================
+let shuttingDown = false;
 async function gracefulShutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('\n⏹️ إيقاف البوت وإغلاق المتصفح...');
+    // إذا علق الإغلاق نخرج بالقوة بعد 20 ثانية
+    setTimeout(() => process.exit(0), 20000).unref();
+    try { watchdog.stop(); } catch(e) {}
+    try { server.close(); } catch(e) {}
     try { worker.stop(); } catch(e) {}
     try { emailReader.stop(); } catch(e) {}
     try { tempCleaner.stop(); } catch(e) {}
@@ -305,9 +297,18 @@ async function gracefulShutdown() {
 process.on('SIGINT', gracefulShutdown);
 process.on('SIGTERM', gracefulShutdown);
 
+// نتجاوز الاستثناءات العابرة، لكن إذا تكررت بكثافة فالعملية في حالة سيئة => إعادة تشغيل نظيفة
+let recentExceptions = [];
 process.on('uncaughtException', (err) => {
-    console.error('❌ Uncaught Exception:', err.message);
+    console.error('❌ Uncaught Exception:', err.stack || err.message);
     logger.error('Uncaught Exception: ' + err.message);
+    const now = Date.now();
+    recentExceptions = recentExceptions.filter(t => now - t < 10 * 60 * 1000);
+    recentExceptions.push(now);
+    if (recentExceptions.length > 20) {
+        console.error('💀 استثناءات كثيرة خلال 10 دقائق — إعادة تشغيل العملية');
+        gracefulShutdown().finally(() => process.exit(1));
+    }
 });
 
 process.on('unhandledRejection', (reason) => {

@@ -13,6 +13,7 @@ const EventEmitter = require('events');
 const config = require('./config');
 const { downloadMediaDirect } = require('./media-downloader');
 const WorkOrderExtractor = require('./work-order-extractor');
+const { withTimeout } = require('./utils/with-timeout');
 
 class WhatsAppBot extends EventEmitter {
     constructor(imageProcessor, logger) {
@@ -54,28 +55,7 @@ class WhatsAppBot extends EventEmitter {
         this._removeChromiumLocks();
 
         // عميل واتساب
-        this.client = new Client({
-            authTimeoutMs: 120000,
-            authStrategy: new LocalAuth({
-                dataPath: path.join(config.BASE_PATH, '.wwebjs_auth'),
-            }),
-            webVersionCache: {
-                type: 'none',
-            },
-            puppeteer: {
-                headless: true,
-                args: [
-                    '--no-sandbox',
-                    '--disable-setuid-sandbox',
-                    '--disable-dev-shm-usage',
-                    '--disable-accelerated-2d-canvas',
-                    '--no-first-run',
-                    '--no-zygote',
-                    '--disable-gpu',
-                    '--disable-crash-reporter',
-                ],
-            },
-        });
+        this.client = this._buildClient();
 
         this.isClientReady = false;
         this.qrCodeData = null;
@@ -85,8 +65,95 @@ class WhatsAppBot extends EventEmitter {
         this._reconnectTimeout = null;
         this._initRetryTimeout = null;
         this._unreadSyncTimeout = null;
+        this._initAttempts = 0;
+
+        // حالة الاتصال — يقرأها الـ Watchdog ولوحة التحكم
+        // starting | qr | ready | disconnected | recovering | stopped
+        this.connectionState = 'starting';
+        this.stateSince = Date.now();
+        this.lastReadyAt = null;
+        this.lastMessageAt = null;
+        this.lastDisconnectReason = null;
 
         this._setupEvents();
+    }
+
+    /**
+     * إنشاء عميل واتساب جديد بنفس الإعدادات دائماً
+     */
+    _buildClient() {
+        return new Client({
+            authTimeoutMs: 120000,
+            authStrategy: new LocalAuth({
+                dataPath: path.join(config.BASE_PATH, '.wwebjs_auth'),
+            }),
+            webVersionCache: {
+                type: 'none',
+            },
+            puppeteer: {
+                headless: true,
+                protocolTimeout: 180000, // لا تنتظر أي أمر للمتصفح أكثر من 3 دقائق
+                args: [
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-accelerated-2d-canvas',
+                    '--no-first-run',
+                    '--no-zygote',
+                    '--disable-gpu',
+                    '--disable-crash-reporter',
+                    '--disable-extensions',
+                    '--disable-background-networking',
+                    '--js-flags=--max-old-space-size=1024',
+                ],
+            },
+        });
+    }
+
+    _setState(state) {
+        if (this.connectionState === state) return;
+        this.connectionState = state;
+        this.stateSince = Date.now();
+        if (state === 'ready') this.lastReadyAt = Date.now();
+    }
+
+    /**
+     * ربط حدث انهيار المتصفح (Chrome crash) لتفعيل الاسترجاع فوراً
+     */
+    _watchBrowser() {
+        const browser = this.client?.pupBrowser;
+        if (!browser || browser.__whatstootWatched) return;
+        browser.__whatstootWatched = true;
+        browser.on('disconnected', () => {
+            if (this.isDestroyed || this.manualDisconnect || this.isReconnecting) return;
+            console.error('💥 متصفح واتساب أُغلق بشكل غير متوقع — جاري الاسترجاع...');
+            this.isClientReady = false;
+            this._setState('disconnected');
+            this.lastDisconnectReason = 'browser_crashed';
+            this.recover('browser_crashed').catch(() => { });
+        });
+    }
+
+    /**
+     * استرجاع كامل للعميل: إغلاق المتصفح القديم وتشغيل عميل جديد
+     * يُستخدم من الـ Watchdog ومن أحداث الانقطاع
+     */
+    async recover(reason = 'unknown') {
+        if (this.isDestroyed || this.manualDisconnect) return false;
+        if (this.isReconnecting) return false;
+        console.log(`🩺 استرجاع عميل واتساب (السبب: ${reason})...`);
+        this.logger?.warning?.(`WhatsApp recovery triggered: ${reason}`);
+        this._setState('recovering');
+        try {
+            await withTimeout(this.recreateClient(), 60000, 'recreateClient');
+        } catch (e) {
+            console.error('❌ فشل إغلاق العميل القديم أثناء الاسترجاع:', e.message);
+            this.isReconnecting = false;
+            this.client = this._buildClient();
+            this._setupEvents();
+        }
+        this.initialize();
+        return true;
     }
 
     /**
@@ -100,6 +167,8 @@ class WhatsAppBot extends EventEmitter {
 
         this.client.on('qr', async (qr) => {
             this.qrCodeData = qr;
+            this._setState('qr');
+            this._watchBrowser();
             this.emit('qr', { qr });
             console.log('\n==================================================');
             console.log('📌 امسح هذا الباركود (QR Code) بجوالك:');
@@ -120,6 +189,9 @@ class WhatsAppBot extends EventEmitter {
         this.client.on('ready', async () => {
             this.isClientReady = true;
             this.qrCodeData = null;
+            this._initAttempts = 0;
+            this._setState('ready');
+            this._watchBrowser();
             this.emit('status', { ready: true, has_qr: false });
             console.log('\n✅ واتساب جاهز! البوت يراقب المجموعات الآن...');
             console.log(`🌐 API: http://localhost:${config.PORT}\n`);
@@ -150,6 +222,8 @@ class WhatsAppBot extends EventEmitter {
 
         this.client.on('disconnected', (reason) => {
             this.isClientReady = false;
+            this.lastDisconnectReason = String(reason || 'unknown');
+            this._setState('disconnected');
             this.emit('status', { ready: false, reason });
             console.log('⚠️ تم قطع الاتصال:', reason);
 
@@ -169,18 +243,18 @@ class WhatsAppBot extends EventEmitter {
 
             if (this._reconnectTimeout) clearTimeout(this._reconnectTimeout);
             console.log('🔄 جاري جدولة إعادة إنشاء عميل واتساب خلال 5 ثوانٍ...');
-            this._reconnectTimeout = setTimeout(async () => {
+            this._reconnectTimeout = setTimeout(() => {
                 this._reconnectTimeout = null;
-                try {
-                    await this.recreateClient();
-                    this.initialize();
-                } catch (e) {
+                this.recover(`disconnected: ${reason}`).catch(e => {
                     console.error('❌ فشل إعادة الاتصال:', e.message);
-                }
+                });
             }, 5000);
         });
 
-        this.client.on('message_create', (msg) => this._handleMessage(msg));
+        this.client.on('message_create', (msg) => {
+            this.lastMessageAt = Date.now();
+            this._handleMessage(msg);
+        });
     }
 
     setAlertService(alertService) {
@@ -215,24 +289,27 @@ class WhatsAppBot extends EventEmitter {
      * تشغيل البوت
      */
     initialize() {
-        if (!this.client) return;
+        if (!this.client || this.isDestroyed) return;
         this._removeChromiumLocks();
-        this.client.initialize().catch(err => {
+        this._setState('starting');
+        const client = this.client;
+        client.initialize().then(() => {
+            if (client === this.client) this._watchBrowser();
+        }).catch(err => {
             console.error('❌ خطأ أثناء تهيئة عميل واتساب:', err.message);
             if (this.manualDisconnect || this.isDestroyed) return;
-            if (err.message && (err.message.includes('exceeded') || err.message.includes('timeout') || err.message.includes('Waiting failed'))) {
-                if (this._initRetryTimeout) clearTimeout(this._initRetryTimeout);
-                console.log('🔄 جاري إعادة محاولة تهيئة عميل واتساب بعد 10 ثوانٍ...');
-                this._initRetryTimeout = setTimeout(async () => {
-                    this._initRetryTimeout = null;
-                    try {
-                        await this.recreateClient();
-                        this.initialize();
-                    } catch (e) {
-                        console.error('❌ فشل إعادة محاولة التهيئة:', e.message);
-                    }
-                }, 10000);
-            }
+            if (client !== this.client) return; // عميل قديم تم استبداله بالفعل
+            if (this.isClientReady || this.qrCodeData) return; // العميل يعمل رغم الخطأ
+
+            // إعادة المحاولة عند أي خطأ (وليس أخطاء المهلة فقط) مع تأخير متزايد
+            this._initAttempts++;
+            const delay = Math.min(10000 * this._initAttempts, 120000);
+            if (this._initRetryTimeout) clearTimeout(this._initRetryTimeout);
+            console.log(`🔄 إعادة محاولة تهيئة واتساب بعد ${delay / 1000} ثانية (محاولة ${this._initAttempts})...`);
+            this._initRetryTimeout = setTimeout(() => {
+                this._initRetryTimeout = null;
+                this.recover(`init_failed: ${err.message}`).catch(() => { });
+            }, delay);
         });
     }
 
@@ -263,45 +340,14 @@ class WhatsAppBot extends EventEmitter {
 
         // إغلاق العميل القديم والمتصفح بشكل نظيف
         if (this.client) {
-            try {
-                console.log('🛑 جاري إغلاق عميل واتساب القديم ومتصفحه...');
-                this.client.removeAllListeners();
-                if (this.client.pupBrowser && typeof this.client.pupBrowser.close === 'function') {
-                    await this.client.pupBrowser.close().catch(() => { });
-                }
-                if (typeof this.client.destroy === 'function') {
-                    await this.client.destroy().catch(() => { });
-                }
-            } catch (destroyErr) {
-                console.log('⚠️ خطأ أثناء تدمير العميل السابق:', destroyErr.message);
-            }
+            console.log('🛑 جاري إغلاق عميل واتساب القديم ومتصفحه...');
+            await this._closeClient(this.client);
             this.client = null;
         }
 
         this._removeChromiumLocks();
 
-        this.client = new Client({
-            authTimeoutMs: 120000,
-            authStrategy: new LocalAuth({
-                dataPath: path.join(config.BASE_PATH, '.wwebjs_auth'),
-            }),
-            webVersionCache: {
-                type: 'none',
-            },
-            puppeteer: {
-                headless: true,
-                args: [
-                    '--no-sandbox',
-                    '--disable-setuid-sandbox',
-                    '--disable-dev-shm-usage',
-                    '--disable-accelerated-2d-canvas',
-                    '--no-first-run',
-                    '--no-zygote',
-                    '--disable-gpu',
-                    '--disable-crash-reporter',
-                ],
-            },
-        });
+        this.client = this._buildClient();
 
         this.qrCodeData = null;
         this._setupEvents();
@@ -636,7 +682,7 @@ class WhatsAppBot extends EventEmitter {
 
         for (let attempt = 1; attempt <= retries; attempt++) {
             try {
-                return await this.client.sendMessage(targetId, message);
+                return await withTimeout(this.client.sendMessage(targetId, message), 60000, 'sendMessage');
             } catch (err) {
                 const isRecoverable = err.message && (
                     err.message.includes('Execution context was destroyed') ||
@@ -710,11 +756,11 @@ class WhatsAppBot extends EventEmitter {
         // إرسال الملف مع إعادة المحاولة وحماية سياق التنفيذ
         for (let attempt = 1; attempt <= retries; attempt++) {
             try {
-                const res = await this.client.sendMessage(targetId, media, {
+                const res = await withTimeout(this.client.sendMessage(targetId, media, {
                     sendMediaAsDocument: true,
                     filename: filename,
                     caption: filename
-                });
+                }), 120000, 'sendMediaDocument');
                 console.log(`✅ تم تسليم المستند بنجاح إلى ${targetId}: ${filename || path.basename(filePath)}`);
                 return res;
             } catch (err) {
@@ -1058,14 +1104,17 @@ class WhatsAppBot extends EventEmitter {
         if (this.uploadQueue.length === 0) return;
 
         this.isProcessing = true;
+        this.queueItemStartedAt = null;
 
+        try {
         while (this.uploadQueue.length > 0) {
             const item = this.uploadQueue.shift();
             const { payload, chatId, retries, silent } = item;
+            this.queueItemStartedAt = Date.now();
 
             try {
-                // ✨ استدعاء مباشر بدلاً من HTTP
-                const result = await this.imageProcessor.processImage(payload);
+                // ✨ استدعاء مباشر بدلاً من HTTP — بحد أقصى 5 دقائق للملف حتى لا يتجمد الطابور
+                const result = await withTimeout(this.imageProcessor.processImage(payload), 5 * 60 * 1000, 'processImage');
 
                 if (result && result.success) {
                     console.log(`✅ ${result.action}: ${result.message || ''}`);
@@ -1086,14 +1135,19 @@ class WhatsAppBot extends EventEmitter {
             } catch (error) {
                 console.error('❌ خطأ غير متوقع:', error.message);
                 this.stats.errors++;
+                if (error.isTimeout && retries < this.MAX_RETRIES) {
+                    this.uploadQueue.push({ payload, chatId, retries: retries + 1, silent });
+                }
             }
 
             if (this.uploadQueue.length > 0) {
                 await this._sleep(this.DELAY_BETWEEN_UPLOADS_MS);
             }
         }
-
-        this.isProcessing = false;
+        } finally {
+            this.isProcessing = false;
+            this.queueItemStartedAt = null;
+        }
     }
 
     _handleUploadResult(result, payload, chatId, silent = false) {
@@ -1164,7 +1218,7 @@ class WhatsAppBot extends EventEmitter {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 // المحاولة بالطريقة العادية أولاً
-                const media = await msg.downloadMedia();
+                const media = await withTimeout(msg.downloadMedia(), 90000, 'downloadMedia');
                 if (media) return media;
                 console.log(`⚠️ محاولة ${attempt}/${maxRetries}: downloadMedia أعاد null`);
             } catch (err) {
@@ -1175,7 +1229,7 @@ class WhatsAppBot extends EventEmitter {
             try {
                 if (msg._data) {
                     console.log(`🔄 محاولة ${attempt}/${maxRetries}: جاري تحميل الميديا بالطريقة المباشرة البديلة...`);
-                    const mediaDirect = await downloadMediaDirect(msg._data);
+                    const mediaDirect = await withTimeout(downloadMediaDirect(msg._data), 90000, 'downloadMediaDirect');
                     if (mediaDirect) {
                         console.log(`✅ تم تحميل الميديا وتفكيكها بنجاح عبر الطريقة البديلة!`);
                         return mediaDirect;
@@ -1318,7 +1372,7 @@ class WhatsAppBot extends EventEmitter {
                 console.log(`🔄 جاري فحص ومزامنة ${hasUnread ? 'رسائل غير مقروءة' : 'آخر الرسائل'} (${limit}) في المجموعة: ${groupName}...`);
 
                 try {
-                    const rawMsgs = await this.client.pupPage.evaluate(async (chatId, limit, hasUnread) => {
+                    const rawMsgs = await withTimeout(this.client.pupPage.evaluate(async (chatId, limit, hasUnread) => {
                         const WidFactory = window.require?.('WAWebWidFactory');
                         const ChatCol = (window.require && window.require('WAWebCollections')?.Chat) || window.Store?.Chat;
                         const FindChat = window.require?.('WAWebFindChatAction');
@@ -1357,7 +1411,7 @@ class WhatsAppBot extends EventEmitter {
                                 return null;
                             }
                         }).filter(Boolean);
-                    }, groupId, limit, hasUnread);
+                    }, groupId, limit, hasUnread), 90000, `sync group ${groupName}`);
 
                     let groupProcessedCount = 0;
                     for (const rawMsg of rawMsgs) {
@@ -1384,7 +1438,7 @@ class WhatsAppBot extends EventEmitter {
 
                         try {
                             const msg = new Message(this.client, rawMsg);
-                            await this._handleMessage(msg, true);
+                            await withTimeout(this._handleMessage(msg, true), 3 * 60 * 1000, 'handle historic message');
                             groupProcessedCount++;
                             totalProcessed++;
                         } catch (msgErr) {
@@ -1447,17 +1501,89 @@ class WhatsAppBot extends EventEmitter {
             this._unreadSyncTimeout = null;
         }
         if (this.client) {
-            try {
-                this.client.removeAllListeners();
-                if (this.client.pupBrowser && typeof this.client.pupBrowser.close === 'function') {
-                    await this.client.pupBrowser.close().catch(() => { });
-                }
-                if (typeof this.client.destroy === 'function') {
-                    await this.client.destroy().catch(() => { });
-                }
-            } catch (e) { }
+            await this._closeClient(this.client);
             this.client = null;
         }
+        this._setState('stopped');
+    }
+
+    /**
+     * إغلاق عميل ومتصفحه مع مهلة، ثم قتل عملية Chrome إن لم تُغلق
+     * (يمنع بقاء متصفحات معلّقة تستهلك الذاكرة)
+     */
+    async _closeClient(client) {
+        const browser = client.pupBrowser;
+        const chromeProcess = browser && typeof browser.process === 'function' ? browser.process() : null;
+        try {
+            client.removeAllListeners();
+            if (browser && typeof browser.close === 'function') {
+                await withTimeout(browser.close(), 15000, 'browser.close').catch(() => { });
+            }
+            if (typeof client.destroy === 'function') {
+                await withTimeout(client.destroy(), 10000, 'client.destroy').catch(() => { });
+            }
+        } catch (e) {
+            console.log('⚠️ خطأ أثناء تدمير العميل السابق:', e.message);
+        }
+        if (chromeProcess && chromeProcess.exitCode === null && !chromeProcess.killed) {
+            try {
+                chromeProcess.kill('SIGKILL');
+                console.log('🔪 تم إنهاء عملية Chrome المعلّقة');
+            } catch (e) { }
+        }
+    }
+
+    /**
+     * فحص صحة العميل — يستدعيه الـ Watchdog
+     * @returns {Promise<{ok:boolean, reason?:string}>}
+     */
+    async checkHealth() {
+        if (this.isDestroyed || this.manualDisconnect) return { ok: true };
+        if (this.isReconnecting || this.connectionState === 'recovering') return { ok: true };
+
+        const page = this.client?.pupPage;
+        const inState = Date.now() - this.stateSince;
+
+        if (this.connectionState === 'starting' || this.connectionState === 'disconnected') {
+            // لم يصل إلى جاهز أو QR خلال 5 دقائق => عالق
+            if (inState > 5 * 60 * 1000) return { ok: false, reason: `stuck_${this.connectionState}` };
+            return { ok: true };
+        }
+
+        if (!page || page.isClosed()) {
+            return { ok: false, reason: 'page_closed' };
+        }
+
+        // الصفحة يجب أن تستجيب خلال 30 ثانية
+        try {
+            await withTimeout(page.evaluate(() => 1), 30000, 'page ping');
+        } catch (e) {
+            return { ok: false, reason: `page_unresponsive: ${e.message}` };
+        }
+
+        if (this.connectionState === 'ready') {
+            try {
+                const state = await withTimeout(this.client.getState(), 30000, 'getState');
+                if (state && state !== 'CONNECTED' && state !== 'OPENING' && state !== 'PAIRING') {
+                    return { ok: false, reason: `wa_state_${state}` };
+                }
+            } catch (e) {
+                return { ok: false, reason: `getState_failed: ${e.message}` };
+            }
+        }
+        return { ok: true };
+    }
+
+    getStatusSnapshot() {
+        return {
+            state: this.connectionState,
+            state_since: new Date(this.stateSince).toISOString(),
+            last_ready_at: this.lastReadyAt ? new Date(this.lastReadyAt).toISOString() : null,
+            last_message_at: this.lastMessageAt ? new Date(this.lastMessageAt).toISOString() : null,
+            last_disconnect_reason: this.lastDisconnectReason,
+            queue_size: this.uploadQueue.length,
+            queue_processing: this.isProcessing,
+        };
     }
 }
 

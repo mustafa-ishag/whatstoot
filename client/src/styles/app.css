@@ -1,0 +1,119 @@
+/* أنماط إضافية لواجهة React — بديل عن الأنماط المضمنة في الصفحات القديمة */
+
+.hdr-btn {
+    padding: 6px 14px;
+    border-radius: 6px;
+    font-size: 0.85rem;
+    font-weight: bold;
+    text-decoration: none;
+    cursor: pointer;
+    border: 1px solid transparent;
+    white-space: nowrap;
+    font-family: inherit;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.hdr-btn:disabled { opacity: 0.6; cursor: wait; }
+.hdr-btn.green  { background: rgba(37, 211, 102, 0.15); color: #25D366; border-color: rgba(37, 211, 102, 0.3); }
+.hdr-btn.purple { background: linear-gradient(135deg, rgba(66, 133, 244, 0.2), rgba(139, 92, 246, 0.2)); color: #a855f7; border-color: rgba(139, 92, 246, 0.4); }
+.hdr-btn.blue   { background: rgba(66, 133, 244, 0.15); color: var(--blue); border-color: rgba(66, 133, 244, 0.3); }
+.hdr-btn.red    { background: rgba(239, 68, 68, 0.15); color: #ef4444; border-color: rgba(239, 68, 68, 0.3); }
+.hdr-btn.teal   { background: rgba(42, 204, 125, 0.15); color: #2acc7d; border-color: rgba(42, 204, 125, 0.3); }
+.hdr-btn.plain  { background: rgba(255, 255, 255, 0.08); color: var(--text-primary); border-color: var(--border); }
+.hdr-btn.violet { background: rgba(168, 85, 247, 0.15); color: #a855f7; border-color: rgba(168, 85, 247, 0.3); }
+.hdr-btn.solid-violet { background: #8b5cf6; color: #fff; }
+.hdr-btn.solid-green  { background: #25D366; color: #fff; border-radius: 20px; }
+.hdr-btn.pill { border-radius: 20px; }
+
+/* على الشاشات المتوسطة والصغيرة تنتقل أزرار الرأس للقائمة الجانبية */
+@media (max-width: 900px) {
+    .header-actions .hdr-btn { display: none; }
+}
+
+.btn-primary {
+    background: linear-gradient(135deg, var(--blue), #1a56db);
+    color: #fff;
+    padding: 10px 22px;
+    border-radius: 6px;
+    border: none;
+    font-weight: bold;
+    cursor: pointer;
+    font-family: inherit;
+}
+.btn-primary:disabled { opacity: 0.6; cursor: wait; }
+
+.loading-block {
+    text-align: center;
+    padding: 50px 0;
+    color: var(--text-secondary);
+}
+.spinner-ring {
+    width: 36px;
+    height: 36px;
+    border: 3px solid var(--border);
+    border-top-color: var(--blue);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    margin: 0 auto 12px;
+}
+.spinner-ring.small { width: 24px; height: 24px; border-width: 2px; border-top-color: #8b5cf6; margin-bottom: 8px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.empty-panel {
+    text-align: center;
+    padding: 60px 20px;
+    background: var(--bg-card);
+    border-radius: var(--radius-lg, 16px);
+    border: 1px dashed var(--border);
+    color: var(--text-secondary);
+    margin: 16px 0;
+}
+.empty-panel h3 { color: var(--text-primary); margin-bottom: 6px; }
+.empty-panel p { margin-bottom: 12px; }
+.empty-panel-icon { font-size: 3rem; display: block; margin-bottom: 12px; }
+
+/* شريط "الخادم غير متاح" */
+.offline-strip {
+    position: sticky;
+    top: 0;
+    z-index: 200;
+    background: #b91c1c;
+    color: #fff;
+    text-align: center;
+    padding: 6px 12px;
+    font-weight: 700;
+    font-size: 0.85rem;
+}
+
+/* حالة الحارس داخل شريط الصحة */
+.health-sub {
+    display: block;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.drawer-link.as-button {
+    text-align: right;
+    width: 100%;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    font-family: inherit;
+    background: transparent;
+}
+
+.radio-row { display: flex; gap: 15px; margin-bottom: 15px; }
+.radio-row label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-primary); font-weight: 500; }
+.field-hint { color: var(--text-muted); display: block; margin-top: 6px; font-size: 0.8rem; }
+.field-label { display: block; margin-bottom: 10px; font-weight: bold; color: var(--text-primary); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 25px; }
+
+.wa-qr-image.placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 260px;
+    height: 260px;
+    color: var(--text-muted);
+}
