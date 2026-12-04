@@ -661,6 +661,23 @@ class WhatsAppBot extends EventEmitter {
                     delete window.WWebJS._origSendMessage;
                 }
 
+                // 3ب. السبب الحقيقي لفشل إرسال المستندات: بيانات الوسائط (WAWebMediaData) تحتوي حقل id فارغاً،
+                // ودالة الإرسال الأصلية تدمجها في الرسالة بعد مفتاحها فيُمسح المفتاح ويفشل الإرسال بخطأ
+                // "Data passed to getter must include an id property". نعيد البيانات ككائن عادي بدون id
+                // ونترك بناء الرسالة وإرسالها بالكامل لدالة المكتبة.
+                if (window.WWebJS.processMediaData && !window.WWebJS._origProcessMediaData) {
+                    window.WWebJS._origProcessMediaData = window.WWebJS.processMediaData;
+                    window.WWebJS.processMediaData = async function (...args) {
+                        const md = await window.WWebJS._origProcessMediaData(...args);
+                        if (!md || typeof md.toJSON !== 'function') return md;
+                        const data = md.toJSON();
+                        delete data.id;
+                        delete data.__x_id;
+                        if (data.preview === undefined && md.preview !== undefined) data.preview = md.preview;
+                        return data;
+                    };
+                }
+
                 // 4. إصلاح resolveMediaBlob لتفادي خطأ (r: r) واستخراج الميديا بدقة حتى مع مستخدمي LID
                 if (window.WWebJS && !window.WWebJS._origResolveMediaBlob) {
                     window.WWebJS._origResolveMediaBlob = window.WWebJS.resolveMediaBlob;
