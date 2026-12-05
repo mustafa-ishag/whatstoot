@@ -1071,6 +1071,9 @@ class WhatsAppBot extends EventEmitter {
             // 📎 معالجة الميديا (صور، فيديو، PDF)
             // =============================================
             if (msg.hasMedia) {
+                const inFlightChat = msg.from;
+                this._trackMediaInFlight(inFlightChat, 1);
+                try {
                 const receivedAt = Date.now();
                 const hdParentId = WhatsAppBot.getHdParentId(msg);
                 if (hdParentId) {
@@ -1162,6 +1165,9 @@ class WhatsAppBot extends EventEmitter {
                     this._enqueueImage(payload, msg.from, isHistoric);
                 }
                 return;
+                } finally {
+                    this._trackMediaInFlight(inFlightChat, -1);
+                }
             }
 
             // =============================================
@@ -1309,6 +1315,27 @@ class WhatsAppBot extends EventEmitter {
     // 📦 نظام الطابور التتابعي
     // =============================================
 
+    /** تتبّع الملفات التي ما زالت تُحمّل من واتساب لكل محادثة */
+    _trackMediaInFlight(chatId, delta) {
+        if (!this._mediaInFlight) this._mediaInFlight = new Map();
+        const n = (this._mediaInFlight.get(chatId) || 0) + delta;
+        if (n > 0) this._mediaInFlight.set(chatId, n);
+        else this._mediaInFlight.delete(chatId);
+    }
+
+    /** هل ما زالت هناك ملفات لهذه المحادثة لم تُرفع بعد (تحميل، طابور، رفع جارٍ، دفعة محتجزة)؟ */
+    _chatHasPendingMedia(chatId) {
+        if (this._mediaInFlight && this._mediaInFlight.get(chatId) > 0) return true;
+        if (this._currentQueueChat === chatId) return true;
+        if (this.uploadQueue.some(item => item.chatId === chatId && !item.silent)) return true;
+        if (this._heldBatches) {
+            for (const held of this._heldBatches.values()) {
+                if (held.items.some(it => it.chatId === chatId)) return true;
+            }
+        }
+        return false;
+    }
+
     _enqueueImage(payload, chatId, silent = false) {
         this.uploadQueue.push({ payload, chatId, retries: 0, silent });
         console.log(`📥 صورة أُضيفت للطابور (الحجم: ${this.uploadQueue.length}) ${silent ? '[صامت]' : ''}`);
@@ -1327,6 +1354,7 @@ class WhatsAppBot extends EventEmitter {
             const item = this.uploadQueue.shift();
             const { payload, chatId, retries, silent } = item;
             this.queueItemStartedAt = Date.now();
+            this._currentQueueChat = silent ? null : chatId;
 
             try {
                 // ✨ استدعاء مباشر بدلاً من HTTP — بحد أقصى 5 دقائق للملف حتى لا يتجمد الطابور
@@ -1365,6 +1393,7 @@ class WhatsAppBot extends EventEmitter {
         } finally {
             this.isProcessing = false;
             this.queueItemStartedAt = null;
+            this._currentQueueChat = null;
         }
     }
 
@@ -1386,11 +1415,19 @@ class WhatsAppBot extends EventEmitter {
                 }
 
                 const batch = this.uploadBatches.get(batchKey);
+                if (!batch.firstAt) batch.firstAt = Date.now();
                 batch.count++;
                 batch.files.push(result.file_name);
 
                 if (batch.timer) clearTimeout(batch.timer);
-                batch.timer = setTimeout(async () => {
+                const fire = async () => {
+                    // ملفات نفس المحادثة ما زالت تُحمّل/تنتظر في الطابور/محتجزة؟ ننتظر حتى تكتمل
+                    // فيصل تأكيد واحد للدفعة كلها (الرفع عبر QuickConnect يأخذ 10-30 ث لكل ملف)،
+                    // بحد أقصى 5 دقائق من أول ملف حتى لا يتأخر التأكيد كثيراً
+                    if (this._chatHasPendingMedia(batch.chatId) && Date.now() - batch.firstAt < 5 * 60 * 1000) {
+                        batch.timer = setTimeout(fire, 10000);
+                        return;
+                    }
                     // نحذف الدفعة أولاً حتى تبدأ أي ملفات جديدة دفعة مستقلة أثناء إعادة محاولات الإرسال
                     this.uploadBatches.delete(batchKey);
                     const mediaWord = batch.count === 1 ? 'ملف' : 'ملفات';
@@ -1410,7 +1447,8 @@ class WhatsAppBot extends EventEmitter {
                             if (attempt < MAX_ATTEMPTS) await this._sleep(attempt * 30 * 1000);
                         }
                     }
-                }, this.BATCH_DELAY_MS);
+                };
+                batch.timer = setTimeout(fire, this.BATCH_DELAY_MS);
             }
 
         } else if (result.action === 'queued') {
