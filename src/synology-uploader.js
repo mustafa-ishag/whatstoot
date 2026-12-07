@@ -14,12 +14,55 @@ const db = require('./database');
 class SynologyUploader {
     constructor(logger) {
         this.logger = logger;
-        this.baseUrl = (config.SYNOLOGY_URL || '').replace(/\/+$/, '');
+        this.primaryUrl = (config.SYNOLOGY_URL || '').replace(/\/+$/, '');
+        this.fallbackUrl = (config.SYNOLOGY_FALLBACK_URL || '').replace(/\/+$/, '');
+        this.baseUrl = this.primaryUrl;
+        this.fallbackSince = 0;
         this.basePath = config.SYNOLOGY_BASE_PATH || '/photo/work_orders';
         this.sid = null;
         this.initialized = false;
         this.loginAttempts = 0;
         this.MAX_LOGIN_RETRIES = 2;
+
+        // اتصال مباشر (مثل Tailscale) مع تحويل تلقائي للعنوان الاحتياطي (QuickConnect) عند انقطاعه
+        if (this.fallbackUrl && this.fallbackUrl !== this.primaryUrl) {
+            for (const name of ['apiRequest', 'getThumbnail', 'downloadFile', 'downloadToFile', 'uploadFile']) {
+                const orig = this[name].bind(this);
+                this[name] = (...args) => this._withFailover(() => orig(...args));
+            }
+        }
+    }
+
+    /** خطأ اتصال حقيقي (الطلب لم يصل للسينولجي) — آمن لإعادة المحاولة عبر عنوان آخر حتى للرفع */
+    static isConnectionError(e) {
+        const text = `${e && e.message} ${e && e.cause && (e.cause.code || e.cause.message)}`;
+        return /fetch failed|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET/i.test(text);
+    }
+
+    async _withFailover(fn) {
+        // بعد 5 دقائق على الاحتياطي نجرب المباشر من جديد
+        if (this.baseUrl === this.fallbackUrl && Date.now() - this.fallbackSince > 5 * 60 * 1000) {
+            this.baseUrl = this.primaryUrl;
+            this.logger.info(`Synology: retrying direct connection ${this.primaryUrl}`);
+        }
+        try {
+            return await fn();
+        } catch (e) {
+            if (this.baseUrl !== this.primaryUrl || !SynologyUploader.isConnectionError(e)) throw e;
+            this.baseUrl = this.fallbackUrl;
+            this.fallbackSince = Date.now();
+            this.logger.warning(`Synology direct connection failed (${e.message}) — switching to fallback for 5 minutes`);
+            console.warn(`⚠️ تعذر الاتصال المباشر بالسينولجي — التحويل مؤقتاً إلى QuickConnect`);
+            return fn();
+        }
+    }
+
+    /** العنوان المستخدم حالياً (للوحة التحكم) */
+    connectionInfo() {
+        return {
+            mode: this.baseUrl === this.primaryUrl ? 'direct' : 'fallback',
+            has_fallback: !!this.fallbackUrl,
+        };
     }
 
     /**
