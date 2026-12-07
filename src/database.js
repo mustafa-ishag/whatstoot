@@ -592,16 +592,19 @@ function getFilesByWorkOrder(workOrder) {
 }
 
 /** ملفات الأيام الأخيرة (الأحدث أولاً) لتسخين كاش الصور */
-function getRecentMediaForCache(days = 14, limit = 20000) {
+/** ملفات للتسخين، الأحدث أولاً. days <= 0 = كل الأرشيف */
+function getRecentMediaForCache(days = 14, limit = 200000) {
     const db = getInstance();
+    const d = parseInt(days, 10);
+    const since = d > 0 ? `-${d} days` : '-100 years';
     return db.prepare(`
-        SELECT drive_id
+        SELECT drive_id, uploaded_at
         FROM uploads
         WHERE drive_id IS NOT NULL AND drive_id != ''
           AND uploaded_at >= datetime('now', ?)
         ORDER BY id DESC
         LIMIT ?
-    `).all(`-${Math.max(1, parseInt(days) || 14)} days`, limit);
+    `).all(since, limit);
 }
 
 function moveSelectedUploads(uploadIds, targetWorkOrder, newDriveIdsMap = {}) {

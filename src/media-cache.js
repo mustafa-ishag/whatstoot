@@ -453,27 +453,41 @@ class MediaCache {
      * تسخين مصغّرات الصور (وملفات PDF) الحديثة، الأحدث أولاً، بأولوية منخفضة.
      * @param {Array<{drive_id: string}>} rows
      */
-    async warm(rows) {
+    async warm(rows, { keepOriginalDays = 14 } = {}) {
         if (!this.enabled || this.warming) return;
         this.warming = true;
         const started = Date.now();
+        const keepSince = Date.now() - keepOriginalDays * 24 * HOUR;
         let fetched = 0;
         let failed = 0;
         try {
+            // الملفات الحديثة: نحتفظ بالأصل (للعارض الكبير وملفات PDF).
+            // الأرشيف الأقدم: المصغّر فقط (~23KB) ثم نحذف الأصل، حتى يتسع القرص لكل الأرشيف.
             const queue = rows
-                .map(r => r.drive_id)
-                .filter(p => p && (MediaCache.isImage(p) || MediaCache.isPdf(p)));
+                .filter(r => r.drive_id && (MediaCache.isImage(r.drive_id) || MediaCache.isPdf(r.drive_id)))
+                .map(r => {
+                    const t = r.uploaded_at ? Date.parse(String(r.uploaded_at).replace(' ', 'T') + 'Z') : NaN;
+                    return { remotePath: r.drive_id, keepOriginal: !(t < keepSince) };
+                })
+                .filter(r => r.keepOriginal || MediaCache.isImage(r.remotePath));
             const worker = async () => {
                 while (queue.length) {
                     while (this.isBusy()) await sleep(5000);
-                    const remotePath = queue.shift();
+                    const { remotePath, keepOriginal } = queue.shift();
                     const key = this.key(remotePath);
                     try {
                         if (MediaCache.isImage(remotePath)) {
                             if (await this._exists(this._file(key, 's.webp'))) continue;
                             if (await this._marker(this._file(key, 'nothumb'), 7 * 24 * HOUR)) continue;
-                            const oFile = await this._ensureOriginal(remotePath, 'low');
+                            const oFile = this._file(key, 'o');
+                            const hadOriginal = !!(await this._exists(oFile));
+                            await this._ensureOriginal(remotePath, 'low');
                             await this._ensureVariant(key, oFile, 's', 'low');
+                            // لا نحذف أصلاً طلبه مستخدم أو يُستخدم الآن لتوليد صورة كبيرة
+                            if (!keepOriginal && !hadOriginal
+                                && !this.inflight.has(`o:${key}`) && !this.inflight.has(`v:l:${key}`)) {
+                                await fsp.unlink(oFile).catch(() => { });
+                            }
                         } else {
                             if (await this._exists(this._file(key, 'o'))) continue;
                             await this._ensureOriginal(remotePath, 'low');
@@ -567,7 +581,7 @@ class MediaCache {
      * تشغيل المهام الدورية
      * @param {() => Array<{drive_id: string}>} recentRows - ملفات حديثة للتسخين
      */
-    startBackground(recentRows, { firstDelayMs = 90 * 1000, everyMs = 2 * HOUR } = {}) {
+    startBackground(recentRows, { firstDelayMs = 90 * 1000, everyMs = 2 * HOUR, keepOriginalDays = 14 } = {}) {
         if (!this.enabled) return;
         const runWarm = () => {
             let rows = [];
@@ -576,7 +590,7 @@ class MediaCache {
             } catch (e) {
                 this.logger?.warning?.(`MediaCache warm query failed: ${e.message}`);
             }
-            this.warm(rows).catch(e => this.logger?.warning?.(`MediaCache warm error: ${e.message}`));
+            this.warm(rows, { keepOriginalDays }).catch(e => this.logger?.warning?.(`MediaCache warm error: ${e.message}`));
         };
         this.timers.push(setTimeout(runWarm, firstDelayMs));
         this.timers.push(setInterval(runWarm, everyMs));

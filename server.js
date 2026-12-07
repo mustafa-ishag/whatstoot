@@ -268,9 +268,11 @@ const server = app.listen(config.PORT, config.HOST, () => {
         worker.start(5000);
     }, 3000);
 
-    // تسخين كاش الصور بالخلفية (صور آخر أيام، الأحدث أولاً) + تنظيف دوري
-    const warmDays = parseInt(process.env.MEDIA_WARM_DAYS, 10) || 14;
-    mediaCache.startBackground(() => db.getRecentMediaForCache(warmDays));
+    // تسخين كاش الصور بالخلفية (الأحدث أولاً) + تنظيف دوري.
+    // MEDIA_WARM_DAYS=0 (الافتراضي) = مصغّرات كل الأرشيف؛ الأصول تُحفظ فقط لآخر MEDIA_KEEP_ORIGINAL_DAYS يوماً
+    const warmDays = parseInt(process.env.MEDIA_WARM_DAYS ?? '0', 10) || 0;
+    const keepOriginalDays = parseInt(process.env.MEDIA_KEEP_ORIGINAL_DAYS, 10) || 14;
+    mediaCache.startBackground(() => db.getRecentMediaForCache(warmDays), { keepOriginalDays });
 
     // بدء قارئ البريد (بعد 10 ثوان — ليعطي واتساب وقتاً للاتصال)
     if (config.EMAIL_ENABLED) {
